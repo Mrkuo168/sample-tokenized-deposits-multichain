@@ -82,6 +82,8 @@ export class TokenizedCashStack extends cdk.Stack {
       stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       timeToLiveAttribute: "ttl",
+      // The instruction table is the settlement state machine and audit trail.
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     });
 
     table.addGlobalSecondaryIndex({
@@ -551,11 +553,6 @@ export class TokenizedCashStack extends cdk.Stack {
         id: "AwsSolutions-SMG4",
         reason:
           "The Canton Ledger API JWT is issued by the bank's identity provider and written to the secret by that integration; rotation is owned by the IdP, not by a Secrets Manager rotation Lambda.",
-      },
-      {
-        id: "AwsSolutions-DDB3",
-        reason:
-          "Point-in-time recovery is not enabled for the pilot table; settlement instructions are reconstructable from the on-chain record and the immutable audit items, and PITR will be enabled before production.",
       },
     ]);
   }
