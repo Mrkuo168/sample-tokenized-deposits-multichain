@@ -1,9 +1,8 @@
 import { EventBridgeEvent } from "aws-lambda";
-import { randomBytes } from "crypto";
 import { keccak256 as ethKeccak256 } from "ethers";
 import { buildSignedInstruction } from "../../lib/instruction";
 import { KmsSigner } from "../../lib/kmsSigner";
-import { putInstruction, getInstruction, updateStatus, putAudit, getRedemptionPosting, updateRedemptionPostingStatus, getCollateralLock, updateCollateralLockStatus, queryLockedCollateral, putReconciliation } from "../../lib/dynamo";
+import { putInstruction, putIdempotency, getIdempotency, getInstruction, updateStatus, putAudit, getRedemptionPosting, updateRedemptionPostingStatus, getCollateralLock, updateCollateralLockStatus, queryLockedCollateral, putReconciliation } from "../../lib/dynamo";
 import { CHAIN, parseChain, INTENT, LIFECYCLE_STATUS, ENTITY, POSTING_STATUS, COLLATERAL_STATUS, RECONCILIATION_STATUS } from "../../lib/constants";
 import { ReconciliationRecord } from "../../lib/types";
 
@@ -68,10 +67,15 @@ async function handleMinted(detail: LifecycleDetail): Promise<void> {
   const mxParty = chain === CHAIN.CANTON ? CANTON_MX_PARTY : MX_WALLET;
   if (!mxParty) throw new Error(`No MX destination configured for ${chain}`);
 
-  const nonce = "0x" + randomBytes(32).toString("hex");
-  const messageDigest = ethKeccak256(
-    new TextEncoder().encode(`transfer-${detail.instructionId}`)
-  );
+  // EventBridge delivers at least once. Make the transfer instruction
+  // deterministic per mint so a redelivered MINTED event re-derives the same
+  // instructionId and the conditional put below rejects the duplicate:
+  //   - nonce and messageDigest come from the mint id
+  //   - createdAt comes from a reservation written by the first delivery
+  const transferKey = `transfer-${detail.instructionId}`;
+  const createdAtSeconds = await reserveTransferTime(transferKey);
+  const nonce = ethKeccak256(new TextEncoder().encode(`transfer-nonce-${detail.instructionId}`));
+  const messageDigest = ethKeccak256(new TextEncoder().encode(transferKey));
 
   const record = await buildSignedInstruction(
     {
@@ -86,13 +90,22 @@ async function handleMinted(detail: LifecycleDetail): Promise<void> {
       amount: BigInt(detail.amount),
       messageDigest,
       nonce,
-      idempotencyKey: `transfer-${detail.instructionId}`,
+      idempotencyKey: transferKey,
       reference: `transfer from mint ${detail.instructionId}`,
+      createdAtSeconds,
     },
     caSigner
   );
 
-  await putInstruction(record);
+  try {
+    await putInstruction(record);
+  } catch (err: any) {
+    if (err?.name === "ConditionalCheckFailedException") {
+      console.log(`Stage: transfer ${record.pk} for mint ${detail.instructionId} already exists (duplicate MINTED event)`);
+      return;
+    }
+    throw err;
+  }
   await putAudit({
     pk: record.pk,
     sk: `AUDIT#${Date.now()}#FUNDED`,
@@ -110,6 +123,26 @@ async function handleMinted(detail: LifecycleDetail): Promise<void> {
   });
 
   console.log(`Stage: created transfer ${record.pk} (CA→MX) on ${chain}`);
+}
+
+/**
+ * Returns the createdAt (epoch seconds) to use for the transfer that follows a
+ * mint. The first delivery reserves it; redeliveries read it back, so every
+ * attempt derives the same CSI and instructionId.
+ */
+async function reserveTransferTime(transferKey: string): Promise<number> {
+  const nowMs = Date.now();
+  const reserved = await putIdempotency({
+    pk: transferKey,
+    sk: "IDEMPOTENCY",
+    instructionId: "",
+    createdAt: nowMs,
+    ttl: Math.floor(nowMs / 1000) + 86400,
+  });
+  if (reserved) return Math.floor(nowMs / 1000);
+  const existing = await getIdempotency(transferKey);
+  if (!existing) throw new Error(`Transfer reservation ${transferKey} vanished`);
+  return Math.floor(existing.createdAt / 1000);
 }
 
 async function handleTransferred(detail: LifecycleDetail): Promise<void> {

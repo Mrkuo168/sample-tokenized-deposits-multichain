@@ -79,13 +79,21 @@ tokenized-cash/
 1. **Canton LocalNet** (needs dpm with Daml SDK 3.5.x, a Canton 3.x release, Java 17, jq):
    `CANTON_HOME=/path/to/canton ./canton-localnet/run.sh`. It prints party ids and CDK context.
 2. **Deploy** as in the main README, adding the Canton context:
-   `npx cdk deploy -c cantonLedgerUrl=http://<participant>:7575 -c cantonIssuerParty=… -c cantonCaParty=… -c cantonMxParty=…`
+   `npx cdk deploy -c cantonLedgerUrl=https://<participant>:7575 -c cantonIssuerParty=… -c cantonCaParty=… -c cantonMxParty=…`
    The participant's JSON Ledger API must be reachable from the Lambda VPC
    (internal NLB / PrivateLink, as for Besu). Put the Ledger API JWT in the
    `tokenized-cash/canton-ledger-token` secret (output `CantonLedgerTokenSecretArn`);
    leave it empty for an unauthenticated LocalNet.
 3. **E2E**: `CHAIN=canton CA_WALLET=<ca party> MX_WALLET=<mx party> API_URL=… API_KEY=… npx ts-node scripts/e2e-test.ts`.
    Without `CHAIN` the original Besu flow runs unchanged.
+
+## Security model (Canton path)
+
+- **CSI signature is checked off-ledger.** Besu's settlement contract verifies the EIP-712 signature; Daml cannot. The Canton relayer re-derives the CSI from the stored record and refuses it unless it is signed by the CA or MX KMS key, its `instructionId` matches its fields, the Canton party ids match the signed addresses, and it has not expired (`lib/chains/canton/verify.ts`).
+- **Two Ledger API users.** `tokenized-cash/canton-ledger-token`: the submitting user, `actAs` issuer/CA/MX, relayer only. `tokenized-cash/canton-ledger-read-token`: `readAs` only, for the watcher and chain reader. Issue both as short-lived JWTs from the bank IdP and rotate them in Secrets Manager.
+- **TLS only.** The stack refuses a non-https `cantonLedgerUrl` (`-c cantonAllowInsecureHttp=true` exists for a throwaway LocalNet), and the client never sends a token over plain http to a non-loopback host. Use mTLS between the Lambda VPC and the participant in production.
+- **Daml.** Holdings are signed by issuer and owner; only `Holding_Unfreeze` lifts a freeze; the supply cap limits issuance only; mint does not check KYC (issuer-controlled), receipts are unique per instruction only through commandId deduplication plus the relayer's receipt lookup (Canton 3.x has no contract keys).
+- **Scans.** `.github/workflows/security-scan.yml` runs gitleaks (full history), npm audit (fails on high/critical runtime findings), semgrep and checkov on every PR.
 
 ## Known gaps (next phases)
 

@@ -38,7 +38,7 @@ cat <<OUT
 LocalNet is up. JSON Ledger API: http://localhost:7575 (no auth on LocalNet)
 
 CDK context for the AWS stack (participant must be reachable from the Lambda VPC):
-  -c cantonLedgerUrl=http://<participant-host>:7575 \\
+  -c cantonLedgerUrl=http://<participant-host>:7575 -c cantonAllowInsecureHttp=true \\
   -c cantonIssuerParty=$ISSUER \\
   -c cantonCaParty=$CA \\
   -c cantonMxParty=$MX

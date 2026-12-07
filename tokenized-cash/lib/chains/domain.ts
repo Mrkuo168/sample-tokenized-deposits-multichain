@@ -47,6 +47,7 @@ export function resolveRefs(
     return { asset: input.asset!, fromParty: input.fromParty || ZERO_ADDRESS, toParty: input.toParty };
   }
   const cfg = cantonEnv(env);
+  if (!cfg.issuerParty) throw new Error("Canton is not enabled in this deployment (CANTON_ISSUER_PARTY is not set)");
   const symbol = input.asset || cfg.symbol;
   if (symbol !== cfg.symbol) throw new Error(`Unknown Canton instrument ${symbol}; this deployment issues ${cfg.symbol}`);
   for (const [field, value] of [["toParty", input.toParty], ["fromParty", input.fromParty]] as const) {

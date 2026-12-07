@@ -3,7 +3,8 @@ import { unmarshall } from "@aws-sdk/util-dynamodb";
 import { updateStatus, putAudit } from "../../lib/dynamo";
 import { CHAIN, LIFECYCLE_STATUS, parseChain } from "../../lib/constants";
 import { InstructionRecord } from "../../lib/types";
-import { getAdapter } from "../../lib/chains";
+import { ChainAdapter, getAdapter } from "../../lib/chains";
+import { cantonAllowedSigners, verifyCantonInstruction } from "../../lib/chains/canton/verify";
 
 /**
  * Chain-agnostic relayer. One function is deployed per chain (CHAIN env) and its
@@ -29,8 +30,11 @@ export async function handler(event: DynamoDBStreamEvent): Promise<void> {
     }
 
     const instructionId = instruction.pk;
+    const adapter = getAdapter(chain);
     try {
-      const result = await getAdapter(chain).submit(instruction);
+      // Besu verifies the CSI signature on-chain; Canton does not, so check it here.
+      if (chain === CHAIN.CANTON) verifyCantonInstruction(instruction, await cantonAllowedSigners());
+      const result = await adapter.submit(instruction);
 
       await updateStatus(instructionId, LIFECYCLE_STATUS.SUBMITTED, {
         chainRef: result.chainRef,
@@ -51,6 +55,21 @@ export async function handler(event: DynamoDBStreamEvent): Promise<void> {
       console.log(`Relayer(${chain}): ${instructionId} submitted, ref=${result.chainRef}`);
     } catch (err: any) {
       console.error(`Relayer(${chain}) error for ${instructionId}:`, err.message);
+
+      // A timeout or dropped connection can surface after the ledger committed
+      // the instruction. Never mark a settled instruction FAILED: check first.
+      if (await settledDespiteError(adapter, instructionId)) {
+        await updateStatus(instructionId, LIFECYCLE_STATUS.SUBMITTED, { chainRef: "confirmed-after-error" });
+        await putAudit({
+          pk: instructionId,
+          sk: `AUDIT#${Date.now()}#SUBMITTED`,
+          status: LIFECYCLE_STATUS.SUBMITTED,
+          timestamp: Date.now(),
+          detail: `Submission to ${chain} reported an error but the ledger shows it settled: ${err.message?.slice(0, 200)}`,
+        });
+        continue;
+      }
+
       await updateStatus(instructionId, LIFECYCLE_STATUS.FAILED, {
         failureReason: err.message?.slice(0, 500),
       });
@@ -62,5 +81,14 @@ export async function handler(event: DynamoDBStreamEvent): Promise<void> {
         detail: `Relayer submission to ${chain} failed: ${err.message?.slice(0, 200)}`,
       });
     }
+  }
+}
+
+async function settledDespiteError(adapter: ChainAdapter, instructionId: string): Promise<boolean> {
+  try {
+    return await adapter.isExecuted(instructionId);
+  } catch (checkErr: any) {
+    console.error(`Relayer: could not check ${instructionId} after error:`, checkErr.message);
+    return false;
   }
 }

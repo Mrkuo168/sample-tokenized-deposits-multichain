@@ -17,6 +17,8 @@ export interface NewInstruction {
   idempotencyKey: string;
   reference?: string;
   ttlSeconds?: number;
+  /** CSI createdAt/valueTime (epoch seconds). Defaults to now; fixed by callers that need a deterministic instructionId. */
+  createdAtSeconds?: number;
 }
 
 export interface PreparedInstruction {
@@ -32,7 +34,7 @@ export interface PreparedInstruction {
 export function prepareInstruction(input: NewInstruction, env: NodeJS.ProcessEnv = process.env): PreparedInstruction {
   const refs = resolveRefs(input.chain, input, env);
   const domain = signingDomain(input.chain, env);
-  const now = Math.floor(Date.now() / 1000);
+  const now = input.createdAtSeconds ?? Math.floor(Date.now() / 1000);
 
   const csi = buildCsi({
     messageDigest: input.messageDigest,
