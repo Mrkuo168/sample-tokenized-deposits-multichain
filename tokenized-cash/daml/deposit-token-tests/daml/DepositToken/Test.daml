@@ -1,0 +1,134 @@
+module DepositToken.Test where
+
+import Daml.Script
+import DepositToken.Compliance
+import DepositToken.Core
+import DepositToken.Setup
+
+data World = World with
+    issuer    : Party
+    ca        : Party
+    mx        : Party
+    regulator : Party
+    out       : SetupOutput
+
+world : Script World
+world = do
+  issuer <- allocateParty "BankABC"
+  ca <- allocateParty "AbcCA"
+  mx <- allocateParty "AbcMX"
+  regulator <- allocateParty "Regulator"
+  out <- setup SetupInput with
+    issuer; ca; mx; regulator
+    symbol = "tCAD"; currency = "CAD"; supplyCap = 1000.0
+    collateralAccountRef = "ACCT-CA-SGR-001"
+  pure World with issuer; ca; mx; regulator; out
+
+balanceOf : Party -> Script Decimal
+balanceOf owner = do
+  hs <- query @Holding owner
+  pure (foldl (+) 0.0 [h.amount | (_, h) <- hs, h.owner == owner])
+
+-- | The platform lifecycle: mint to CA, atomic CA -> MX transfer, MX redeems.
+test_lifecycle : Script ()
+test_lifecycle = do
+  w <- world
+  let o = w.out
+
+  -- MINT_ONLY (relayer acts as issuer)
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 120.0; supplyCid = o.supply; configCid = o.config; instructionId = "0xmint"
+  b <- balanceOf w.ca
+  assertMsg "CA should hold 120" (b == 120.0)
+
+  -- BURN_AND_MINT (relayer acts as CA and MX), 100 of 120 with change
+  transfer <- submit (actAs [w.ca, w.mx] <> readAs [w.issuer]) do
+    exerciseCmd o.caAccount Account_TransferTo with
+      recipient = w.mx; recipientAccountCid = o.mxAccount; kycCid = o.mxKyc
+      holdingCids = [credit.holdingCid]; amount = 100.0; instructionId = "0xxfer"
+  bCa <- balanceOf w.ca
+  bMx <- balanceOf w.mx
+  assertMsg "CA keeps 20 change" (bCa == 20.0)
+  assertMsg "MX holds 100" (bMx == 100.0)
+
+  -- BURN_ONLY (relayer acts as MX, reads as issuer for SupplyState)
+  debit <- submit (actAs w.mx <> readAs w.issuer) do
+    exerciseCmd o.mxAccount Account_Debit with
+      holdingCids = [transfer.holdingCid]; amount = 60.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0xburn"
+  bMx2 <- balanceOf w.mx
+  assertMsg "MX holds 40 after burning 60" (bMx2 == 40.0)
+  mSupply <- queryContractId w.issuer debit.supplyCid
+  case mSupply of
+    None -> abort "supply state missing"
+    Some supply -> assertMsg "supply is 60" (supply.totalSupply == 60.0)
+
+  -- One receipt per settled CSI, visible to the regulator
+  receipts <- query @SettlementReceipt w.regulator
+  assertMsg "three receipts" (length receipts == 3)
+  audits <- query @AuditEvent w.regulator
+  assertMsg "three audit events" (length audits == 3)
+  pure ()
+
+test_supply_cap_enforced : Script ()
+test_supply_cap_enforced = do
+  w <- world
+  let o = w.out
+  submitMustFail w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 1000.5; supplyCid = o.supply; configCid = o.config; instructionId = "0xtoo-much"
+
+test_transfer_requires_kyc : Script ()
+test_transfer_requires_kyc = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  submit w.issuer do exerciseCmd o.mxKyc KycApproval_Revoke
+  submitMustFail (actAs [w.ca, w.mx] <> readAs [w.issuer]) do
+    exerciseCmd o.caAccount Account_TransferTo with
+      recipient = w.mx; recipientAccountCid = o.mxAccount; kycCid = o.mxKyc
+      holdingCids = [credit.holdingCid]; amount = 10.0; instructionId = "0x2"
+
+test_frozen_holding_cannot_move : Script ()
+test_frozen_holding_cannot_move = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  frozen <- submit w.issuer do exerciseCmd credit.holdingCid Holding_Freeze
+  submitMustFail (actAs [w.ca, w.mx] <> readAs [w.issuer]) do
+    exerciseCmd o.caAccount Account_TransferTo with
+      recipient = w.mx; recipientAccountCid = o.mxAccount; kycCid = o.mxKyc
+      holdingCids = [frozen]; amount = 10.0; instructionId = "0x2"
+  submitMustFail (actAs w.ca <> readAs w.issuer) do
+    exerciseCmd o.caAccount Account_Debit with
+      holdingCids = [frozen]; amount = 10.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x3"
+
+test_duplicate_inputs_not_double_counted : Script ()
+test_duplicate_inputs_not_double_counted = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  submitMustFail (actAs [w.ca, w.mx] <> readAs [w.issuer]) do
+    exerciseCmd o.caAccount Account_TransferTo with
+      recipient = w.mx; recipientAccountCid = o.mxAccount; kycCid = o.mxKyc
+      holdingCids = [credit.holdingCid, credit.holdingCid]; amount = 80.0; instructionId = "0x2"
+
+test_issuer_cannot_move_customer_funds_alone : Script ()
+test_issuer_cannot_move_customer_funds_alone = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  submitMustFail (actAs w.issuer) do
+    exerciseCmd o.caAccount Account_Debit with
+      holdingCids = [credit.holdingCid]; amount = 50.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"

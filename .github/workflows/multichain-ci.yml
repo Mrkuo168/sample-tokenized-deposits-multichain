@@ -1,0 +1,58 @@
+name: multichain-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tokenized-cash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: tokenized-cash/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit -p .
+      - run: npx jest
+      - name: cdk synth (Besu only)
+        run: npx cdk synth -q
+      - name: cdk synth (Besu + Canton)
+        run: >
+          npx cdk synth -q
+          -c cantonLedgerUrl=http://canton-participant.internal:7575
+          -c cantonIssuerParty=BankABC::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          -c cantonCaParty=AbcCA::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          -c cantonMxParty=AbcMX::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+  daml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Install dpm
+        run: |
+          curl -sSL https://get.digitalasset.com/install/install.sh | sh
+          echo "$HOME/.dpm/bin" >> "$GITHUB_PATH"
+      - name: Build DepositToken DAR
+        working-directory: tokenized-cash/daml/deposit-token
+        run: |
+          dpm install package
+          dpm build
+      - name: Build and run Daml Script tests
+        working-directory: tokenized-cash/daml/deposit-token-tests
+        run: |
+          dpm build
+          dpm test

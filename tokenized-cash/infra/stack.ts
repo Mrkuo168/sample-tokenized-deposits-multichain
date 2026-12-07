@@ -11,6 +11,7 @@ import * as kms from "aws-cdk-lib/aws-kms";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
+import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import { NagSuppressions } from "cdk-nag";
 import { Construct } from "constructs";
 
@@ -109,7 +110,44 @@ export class TokenizedCashStack extends cdk.Stack {
       EVENT_BUS_NAME: eventBus.eventBusName,
       BESU_RPC_URL: this.node.tryGetContext("besuRpcUrl") || "http://besu-privatelink.internal:8545",
       MX_WALLET: this.node.tryGetContext("mxWallet") || "0x0000000000000000000000000000000000000002",
+      DEFAULT_CHAIN: this.node.tryGetContext("defaultChain") || "BESU",
     };
+
+    // --- Canton (optional second settlement ledger) ---
+    // Enabled when -c cantonLedgerUrl=... is supplied. The participant node runs
+    // on the bank's private synchronizer and is reached over the same private
+    // network as Besu (PrivateLink / internal NLB in, or peered with, this VPC).
+    // Bank parties are node-hosted (design option B): the relayer's Ledger API
+    // user holds actAs rights; its JWT lives in Secrets Manager.
+    const cantonLedgerUrl: string | undefined = this.node.tryGetContext("cantonLedgerUrl");
+    const cantonEnabled = !!cantonLedgerUrl;
+    const cantonEnv: Record<string, string> = cantonEnabled
+      ? {
+          CANTON_LEDGER_URL: cantonLedgerUrl!,
+          CANTON_USER_ID: this.node.tryGetContext("cantonUserId") || "tokenized-cash-relayer",
+          CANTON_PACKAGE_NAME: this.node.tryGetContext("cantonPackageName") || "deposit-token",
+          CANTON_ISSUER_PARTY: this.node.tryGetContext("cantonIssuerParty") || "",
+          CANTON_CA_PARTY: this.node.tryGetContext("cantonCaParty") || "",
+          CANTON_MX_PARTY: this.node.tryGetContext("cantonMxParty") || "",
+          CANTON_SYMBOL: this.node.tryGetContext("cantonSymbol") || "tCAD",
+          ...(this.node.tryGetContext("cantonSynchronizerId")
+            ? { CANTON_SYNCHRONIZER_ID: this.node.tryGetContext("cantonSynchronizerId") }
+            : {}),
+        }
+      : {};
+    if (cantonEnabled && !cantonEnv.CANTON_ISSUER_PARTY) {
+      throw new Error("cantonIssuerParty context is required when cantonLedgerUrl is set");
+    }
+    // Intake and stage handlers sign Canton CSIs, so they need the Canton
+    // identity (issuer/MX parties, symbol) but never the Ledger API token.
+    Object.assign(commonEnv, cantonEnv);
+
+    const cantonTokenSecret = cantonEnabled
+      ? new secretsmanager.Secret(this, "CantonLedgerToken", {
+          secretName: "tokenized-cash/canton-ledger-token",
+          description: "Bearer JWT for the Canton JSON Ledger API user used by the relayer/watcher/reader",
+        })
+      : undefined;
 
     // --- Intake Lambda (API-facing, no VPC needed) ---
     const intakeFn = new lambdaNode.NodejsFunction(this, "IntakeFn", {
@@ -133,6 +171,7 @@ export class TokenizedCashStack extends cdk.Stack {
       securityGroups: [lambdaSg],
       environment: {
         ...commonEnv,
+        CHAIN: "BESU",
         KMS_KEY_ID_RELAYER: relayerSigningKey.keyId,
       },
       bundling: { minify: true, sourceMap: true },
@@ -151,6 +190,7 @@ export class TokenizedCashStack extends cdk.Stack {
               NewImage: {
                 status: { S: lambda.FilterRule.isEqual("FUNDED") },
                 sk: { S: lambda.FilterRule.isEqual("INSTRUCTION") },
+                chain: { S: lambda.FilterRule.isEqual("BESU") },
               },
             },
           }),
@@ -167,7 +207,7 @@ export class TokenizedCashStack extends cdk.Stack {
       memorySize: 256,
       vpc,
       securityGroups: [lambdaSg],
-      environment: commonEnv,
+      environment: { ...commonEnv, CHAIN: "BESU" },
       bundling: { minify: true, sourceMap: true },
     });
 
@@ -183,12 +223,94 @@ export class TokenizedCashStack extends cdk.Stack {
               NewImage: {
                 status: { S: lambda.FilterRule.isEqual("SUBMITTED") },
                 sk: { S: lambda.FilterRule.isEqual("INSTRUCTION") },
+                chain: { S: lambda.FilterRule.isEqual("BESU") },
               },
             },
           }),
         ],
       })
     );
+
+    // --- Canton relayer + watcher (same handlers, CHAIN=CANTON, own stream filters) ---
+    let cantonRelayerFn: lambdaNode.NodejsFunction | undefined;
+    let cantonWatcherFn: lambdaNode.NodejsFunction | undefined;
+    if (cantonEnabled) {
+      const cantonFnEnv = {
+        ...commonEnv,
+        CHAIN: "CANTON",
+        CANTON_TOKEN_SECRET_ARN: cantonTokenSecret!.secretArn,
+      };
+
+      cantonRelayerFn = new lambdaNode.NodejsFunction(this, "CantonRelayerFn", {
+        entry: path.join(__dirname, "../lambdas/relayer/handler.ts"),
+        handler: "handler",
+        runtime: lambda.Runtime.NODEJS_20_X,
+        timeout: cdk.Duration.seconds(60),
+        memorySize: 512,
+        vpc,
+        securityGroups: [lambdaSg],
+        environment: cantonFnEnv,
+        bundling: { minify: true, sourceMap: true },
+        // One at a time: holding selection reads the ACS before submitting.
+        reservedConcurrentExecutions: 1,
+      });
+      cantonRelayerFn.addEventSource(
+        new lambdaEventSources.DynamoEventSource(table, {
+          startingPosition: lambda.StartingPosition.TRIM_HORIZON,
+          batchSize: 5,
+          retryAttempts: 3,
+          filters: [
+            lambda.FilterCriteria.filter({
+              eventName: lambda.FilterRule.or("INSERT", "MODIFY"),
+              dynamodb: {
+                NewImage: {
+                  status: { S: lambda.FilterRule.isEqual("FUNDED") },
+                  sk: { S: lambda.FilterRule.isEqual("INSTRUCTION") },
+                  chain: { S: lambda.FilterRule.isEqual("CANTON") },
+                },
+              },
+            }),
+          ],
+        })
+      );
+
+      cantonWatcherFn = new lambdaNode.NodejsFunction(this, "CantonWatcherFn", {
+        entry: path.join(__dirname, "../lambdas/watcher/handler.ts"),
+        handler: "handler",
+        runtime: lambda.Runtime.NODEJS_20_X,
+        timeout: cdk.Duration.seconds(60),
+        memorySize: 256,
+        vpc,
+        securityGroups: [lambdaSg],
+        environment: cantonFnEnv,
+        bundling: { minify: true, sourceMap: true },
+      });
+      cantonWatcherFn.addEventSource(
+        new lambdaEventSources.DynamoEventSource(table, {
+          startingPosition: lambda.StartingPosition.TRIM_HORIZON,
+          batchSize: 1,
+          retryAttempts: 3,
+          filters: [
+            lambda.FilterCriteria.filter({
+              eventName: lambda.FilterRule.isEqual("MODIFY"),
+              dynamodb: {
+                NewImage: {
+                  status: { S: lambda.FilterRule.isEqual("SUBMITTED") },
+                  sk: { S: lambda.FilterRule.isEqual("INSTRUCTION") },
+                  chain: { S: lambda.FilterRule.isEqual("CANTON") },
+                },
+              },
+            }),
+          ],
+        })
+      );
+
+      cantonTokenSecret!.grantRead(cantonRelayerFn);
+      cantonTokenSecret!.grantRead(cantonWatcherFn);
+      table.grantReadWriteData(cantonRelayerFn);
+      table.grantReadWriteData(cantonWatcherFn);
+      eventBus.grantPutEventsTo(cantonWatcherFn);
+    }
 
     // --- Stage Handlers Lambda (EventBridge-triggered) ---
     const stageHandlerFn = new lambdaNode.NodejsFunction(this, "StageHandlerFn", {
@@ -245,6 +367,8 @@ export class TokenizedCashStack extends cdk.Stack {
         BESU_RPC_URL: commonEnv.BESU_RPC_URL,
         SETTLEMENT_CONTRACT: commonEnv.SETTLEMENT_CONTRACT,
         TOKEN_ADDRESS: this.node.tryGetContext("tokenAddress") || commonEnv.SETTLEMENT_CONTRACT,
+        ...cantonEnv,
+        ...(cantonTokenSecret ? { CANTON_TOKEN_SECRET_ARN: cantonTokenSecret.secretArn } : {}),
       },
       bundling: { minify: true, sourceMap: true },
     });
@@ -307,6 +431,7 @@ export class TokenizedCashStack extends cdk.Stack {
     table.grantReadWriteData(stageHandlerFn);
     table.grantReadWriteData(fxFn);
     table.grantReadData(instructionsFn);
+    if (cantonTokenSecret) cantonTokenSecret.grantRead(chainReaderFn);
 
     caSigningKey.grant(intakeFn, "kms:Sign", "kms:GetPublicKey");
     mxSigningKey.grant(intakeFn, "kms:Sign", "kms:GetPublicKey");
@@ -333,6 +458,9 @@ export class TokenizedCashStack extends cdk.Stack {
     new cdk.CfnOutput(this, "MxKmsKeyId", { value: mxSigningKey.keyId });
     new cdk.CfnOutput(this, "RelayerKmsKeyId", { value: relayerSigningKey.keyId });
     new cdk.CfnOutput(this, "EventBusName", { value: eventBus.eventBusName });
+    if (cantonTokenSecret) {
+      new cdk.CfnOutput(this, "CantonLedgerTokenSecretArn", { value: cantonTokenSecret.secretArn });
+    }
 
     // --- cdk-nag suppressions (AwsSolutionsChecks) ---
     // Documented, accepted deviations for the pilot. Mirrors the stack-level
@@ -399,6 +527,11 @@ export class TokenizedCashStack extends cdk.Stack {
         id: "AwsSolutions-SNS3",
         reason:
           "The SNS topic only receives internal EventBridge-delivered failure notifications within the account; SSL-only publisher enforcement is not required for this pilot notification path.",
+      },
+      {
+        id: "AwsSolutions-SMG4",
+        reason:
+          "The Canton Ledger API JWT is issued by the bank's identity provider and written to the secret by that integration; rotation is owned by the IdP, not by a Secrets Manager rotation Lambda.",
       },
       {
         id: "AwsSolutions-DDB3",

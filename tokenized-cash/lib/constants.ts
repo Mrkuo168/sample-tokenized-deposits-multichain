@@ -1,5 +1,32 @@
 export const CHAIN_ID = 70924;
 
+/**
+ * Settlement ledgers supported by the platform. The control plane (API, intake,
+ * DynamoDB state machine, EventBridge, stage handlers) is chain-agnostic; every
+ * instruction carries a `chain` attribute that routes it to that ledger's
+ * relayer and watcher.
+ */
+export const CHAIN = {
+  BESU: "BESU",
+  CANTON: "CANTON",
+} as const;
+
+export type ChainKind = (typeof CHAIN)[keyof typeof CHAIN];
+
+export function parseChain(value: string | undefined | null, fallback: ChainKind = CHAIN.BESU): ChainKind {
+  if (!value) return fallback;
+  const upper = value.toUpperCase();
+  if (upper === CHAIN.BESU || upper === CHAIN.CANTON) return upper;
+  throw new Error(`Unsupported chain: ${value}`);
+}
+
+/**
+ * EIP-712 domain chainId used for CSIs that settle on Canton. Canton has no EVM
+ * chain id; this constant ("cant" in ASCII) keeps Canton CSIs in a separate
+ * signing domain so a Canton-signed instruction can never be replayed on Besu.
+ */
+export const CANTON_CHAIN_ID = 0x63616e74;
+
 export const DOMAIN_NAME = "SettlementInstruction";
 export const DOMAIN_VERSION = "1";
 

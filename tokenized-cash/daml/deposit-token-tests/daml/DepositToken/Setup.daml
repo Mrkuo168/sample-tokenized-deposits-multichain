@@ -1,0 +1,49 @@
+module DepositToken.Setup where
+
+import Daml.Script
+import DepositToken.Compliance
+import DepositToken.Core
+
+-- | Parties are allocated by the Canton console bootstrap (canton-localnet/)
+-- and passed in with `--input-file`. Option B: all four are hosted on the
+-- bank's participant node.
+data SetupInput = SetupInput with
+    issuer               : Party
+    ca                   : Party
+    mx                   : Party
+    regulator            : Party
+    symbol               : Text
+    currency             : Text
+    supplyCap            : Decimal
+    collateralAccountRef : Text
+  deriving (Eq, Show)
+
+data SetupOutput = SetupOutput with
+    config    : ContractId IssuerConfig
+    supply    : ContractId SupplyState
+    caAccount : ContractId Account
+    mxAccount : ContractId Account
+    caKyc     : ContractId KycApproval
+    mxKyc     : ContractId KycApproval
+  deriving (Eq, Show)
+
+setup : SetupInput -> Script SetupOutput
+setup i = do
+  config <- submit i.issuer do
+    createCmd IssuerConfig with
+      issuer = i.issuer; regulator = i.regulator; symbol = i.symbol; currency = i.currency
+      supplyCap = i.supplyCap; collateralAccountRef = i.collateralAccountRef
+  supply <- submit i.issuer do
+    createCmd SupplyState with
+      issuer = i.issuer; regulator = i.regulator; symbol = i.symbol; totalSupply = 0.0
+  caAccount <- onboard i i.ca
+  mxAccount <- onboard i i.mx
+  caKyc <- submit i.issuer do createCmd KycApproval with issuer = i.issuer; subject = i.ca
+  mxKyc <- submit i.issuer do createCmd KycApproval with issuer = i.issuer; subject = i.mx
+  pure SetupOutput with config; supply; caAccount; mxAccount; caKyc; mxKyc
+
+onboard : SetupInput -> Party -> Script (ContractId Account)
+onboard i owner = do
+  proposal <- submit i.issuer do
+    createCmd AccountProposal with issuer = i.issuer; owner; regulator = i.regulator; symbol = i.symbol
+  submit owner do exerciseCmd proposal AccountProposal_Accept

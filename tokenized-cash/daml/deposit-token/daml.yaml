@@ -1,0 +1,11 @@
+# DepositToken: bank tokenized deposit (tCAD) on Canton.
+# Derived from github.com/Jatinp26/Canton_Stablecoin_ref (Account / Holding /
+# SupplyState / KycApproval / AuditEvent) and the lock pattern of
+# github.com/Jatinp26/canton-bond-tokenization-ref.
+sdk-version: 3.5.1
+name: deposit-token
+version: 0.1.0
+source: daml
+dependencies:
+  - daml-prim
+  - daml-stdlib
