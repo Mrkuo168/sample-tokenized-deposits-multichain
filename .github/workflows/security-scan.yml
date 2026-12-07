@@ -1,0 +1,68 @@
+name: security-scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: secrets (gitleaks, full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 \
+            git /repo --redact --verbose --exit-code 1
+
+  dependencies:
+    name: dependencies (npm audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tokenized-cash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: runtime dependencies, fail on high/critical
+        run: npm audit --omit=dev --audit-level=high
+      - name: all dependencies (report only)
+        run: npm audit || true
+
+  sast:
+    name: SAST (semgrep, report only)
+    runs-on: ubuntu-latest
+    container: semgrep/semgrep:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: semgrep scan --config p/typescript --config p/nodejs --config p/secrets --config p/github-actions --metrics=off --exclude node_modules tokenized-cash .github
+
+  iac:
+    name: IaC (checkov on synthesized CloudFormation, report only)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tokenized-cash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tokenized-cash/package-lock.json
+      - run: npm ci
+      - run: >
+          npx cdk synth -q -o cdk.out.scan
+          -c cantonLedgerUrl=https://canton-participant.internal:7575
+          -c cantonIssuerParty=BankABC::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          -c cantonCaParty=AbcCA::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          -c cantonMxParty=AbcMX::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      - run: pipx run checkov==3.2.* -d cdk.out.scan --framework cloudformation --compact --quiet --soft-fail

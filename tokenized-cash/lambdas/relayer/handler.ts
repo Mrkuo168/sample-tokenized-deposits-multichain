@@ -4,6 +4,7 @@ import { updateStatus, putAudit } from "../../lib/dynamo";
 import { CHAIN, LIFECYCLE_STATUS, parseChain } from "../../lib/constants";
 import { InstructionRecord } from "../../lib/types";
 import { ChainAdapter, getAdapter } from "../../lib/chains";
+import { cantonAllowedSigners, verifyCantonInstruction } from "../../lib/chains/canton/verify";
 
 /**
  * Chain-agnostic relayer. One function is deployed per chain (CHAIN env) and its
@@ -31,6 +32,8 @@ export async function handler(event: DynamoDBStreamEvent): Promise<void> {
     const instructionId = instruction.pk;
     const adapter = getAdapter(chain);
     try {
+      // Besu verifies the CSI signature on-chain; Canton does not, so check it here.
+      if (chain === CHAIN.CANTON) verifyCantonInstruction(instruction, await cantonAllowedSigners());
       const result = await adapter.submit(instruction);
 
       await updateStatus(instructionId, LIFECYCLE_STATUS.SUBMITTED, {

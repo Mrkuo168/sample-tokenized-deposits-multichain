@@ -122,7 +122,12 @@ export class LedgerClient {
   private async request(method: "GET" | "POST", path: string, body?: unknown): Promise<any> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     const token = this.config.token ? await this.config.token() : undefined;
-    if (token) headers.Authorization = `Bearer ${token}`;
+    if (token) {
+      if (!isSafeForToken(this.config.baseUrl)) {
+        throw new Error("Refusing to send the Ledger API token over plain http to a non-local host; use https");
+      }
+      headers.Authorization = `Bearer ${token}`;
+    }
 
     const res = await this.fetchImpl(this.config.baseUrl.replace(/\/$/, "") + path, {
       method,
@@ -142,4 +147,11 @@ export class LedgerClient {
     }
     return parsed;
   }
+}
+
+/** A bearer token may go over https, or over http only to a loopback LocalNet. */
+export function isSafeForToken(baseUrl: string): boolean {
+  const url = new URL(baseUrl);
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }

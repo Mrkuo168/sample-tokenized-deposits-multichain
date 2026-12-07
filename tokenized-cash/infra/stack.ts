@@ -138,6 +138,10 @@ export class TokenizedCashStack extends cdk.Stack {
     if (commonEnv.DEFAULT_CHAIN.toUpperCase() === "CANTON" && !cantonEnabled) {
       throw new Error("defaultChain=CANTON requires cantonLedgerUrl (and the other canton* context values)");
     }
+    // The Ledger API bearer JWT can act as the bank's parties: never send it in clear text.
+    if (cantonEnabled && !/^https:\/\//i.test(cantonLedgerUrl!) && this.node.tryGetContext("cantonAllowInsecureHttp") !== "true") {
+      throw new Error("cantonLedgerUrl must use https:// (set -c cantonAllowInsecureHttp=true only for a throwaway LocalNet)");
+    }
     if (cantonEnabled && (!cantonEnv.CANTON_ISSUER_PARTY || !cantonEnv.CANTON_MX_PARTY)) {
       throw new Error("cantonIssuerParty and cantonMxParty context values are required when cantonLedgerUrl is set");
     }
@@ -148,7 +152,15 @@ export class TokenizedCashStack extends cdk.Stack {
     const cantonTokenSecret = cantonEnabled
       ? new secretsmanager.Secret(this, "CantonLedgerToken", {
           secretName: "tokenized-cash/canton-ledger-token",
-          description: "Bearer JWT for the Canton JSON Ledger API user used by the relayer/watcher/reader",
+          description: "Bearer JWT for the Canton Ledger API user that submits (actAs issuer/CA/MX); relayer only",
+        })
+      : undefined;
+    // Least privilege: the watcher and chain reader only query the ledger, so
+    // they get a separate Ledger API user with readAs rights and no actAs.
+    const cantonReadTokenSecret = cantonEnabled
+      ? new secretsmanager.Secret(this, "CantonLedgerReadToken", {
+          secretName: "tokenized-cash/canton-ledger-read-token",
+          description: "Bearer JWT for a read-only Canton Ledger API user (readAs only); watcher and chain reader",
         })
       : undefined;
 
@@ -156,7 +168,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const intakeFn = new lambdaNode.NodejsFunction(this, "IntakeFn", {
       entry: path.join(__dirname, "../lambdas/intake/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,
       environment: commonEnv,
@@ -167,7 +179,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const relayerFn = new lambdaNode.NodejsFunction(this, "RelayerFn", {
       entry: path.join(__dirname, "../lambdas/relayer/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(60),
       memorySize: 512,
       vpc,
@@ -205,7 +217,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const watcherFn = new lambdaNode.NodejsFunction(this, "WatcherFn", {
       entry: path.join(__dirname, "../lambdas/watcher/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(60),
       memorySize: 256,
       vpc,
@@ -247,7 +259,7 @@ export class TokenizedCashStack extends cdk.Stack {
       cantonRelayerFn = new lambdaNode.NodejsFunction(this, "CantonRelayerFn", {
         entry: path.join(__dirname, "../lambdas/relayer/handler.ts"),
         handler: "handler",
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         timeout: cdk.Duration.seconds(60),
         memorySize: 512,
         vpc,
@@ -280,12 +292,12 @@ export class TokenizedCashStack extends cdk.Stack {
       cantonWatcherFn = new lambdaNode.NodejsFunction(this, "CantonWatcherFn", {
         entry: path.join(__dirname, "../lambdas/watcher/handler.ts"),
         handler: "handler",
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         timeout: cdk.Duration.seconds(60),
         memorySize: 256,
         vpc,
         securityGroups: [lambdaSg],
-        environment: cantonFnEnv,
+        environment: { ...cantonFnEnv, CANTON_TOKEN_SECRET_ARN: cantonReadTokenSecret!.secretArn },
         bundling: { minify: true, sourceMap: true },
       });
       cantonWatcherFn.addEventSource(
@@ -309,7 +321,10 @@ export class TokenizedCashStack extends cdk.Stack {
       );
 
       cantonTokenSecret!.grantRead(cantonRelayerFn);
-      cantonTokenSecret!.grantRead(cantonWatcherFn);
+      cantonReadTokenSecret!.grantRead(cantonWatcherFn);
+      // The Canton relayer verifies CSI signatures against the bank's signing keys.
+      caSigningKey.grant(cantonRelayerFn, "kms:GetPublicKey");
+      mxSigningKey.grant(cantonRelayerFn, "kms:GetPublicKey");
       table.grantReadWriteData(cantonRelayerFn);
       table.grantReadWriteData(cantonWatcherFn);
       eventBus.grantPutEventsTo(cantonWatcherFn);
@@ -319,7 +334,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const stageHandlerFn = new lambdaNode.NodejsFunction(this, "StageHandlerFn", {
       entry: path.join(__dirname, "../lambdas/stage-handlers/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(30),
       memorySize: 512,
       environment: commonEnv,
@@ -339,7 +354,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const fxFn = new lambdaNode.NodejsFunction(this, "FxFn", {
       entry: path.join(__dirname, "../lambdas/fx/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
       environment: { TABLE_NAME: table.tableName },
@@ -350,7 +365,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const instructionsFn = new lambdaNode.NodejsFunction(this, "InstructionsFn", {
       entry: path.join(__dirname, "../lambdas/instructions/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
       environment: { TABLE_NAME: table.tableName },
@@ -361,7 +376,7 @@ export class TokenizedCashStack extends cdk.Stack {
     const chainReaderFn = new lambdaNode.NodejsFunction(this, "ChainReaderFn", {
       entry: path.join(__dirname, "../lambdas/chain-reader/handler.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       timeout: cdk.Duration.seconds(15),
       memorySize: 256,
       vpc,
@@ -371,7 +386,7 @@ export class TokenizedCashStack extends cdk.Stack {
         SETTLEMENT_CONTRACT: commonEnv.SETTLEMENT_CONTRACT,
         TOKEN_ADDRESS: this.node.tryGetContext("tokenAddress") || commonEnv.SETTLEMENT_CONTRACT,
         ...cantonEnv,
-        ...(cantonTokenSecret ? { CANTON_TOKEN_SECRET_ARN: cantonTokenSecret.secretArn } : {}),
+        ...(cantonReadTokenSecret ? { CANTON_TOKEN_SECRET_ARN: cantonReadTokenSecret.secretArn } : {}),
       },
       bundling: { minify: true, sourceMap: true },
     });
@@ -434,7 +449,7 @@ export class TokenizedCashStack extends cdk.Stack {
     table.grantReadWriteData(stageHandlerFn);
     table.grantReadWriteData(fxFn);
     table.grantReadData(instructionsFn);
-    if (cantonTokenSecret) cantonTokenSecret.grantRead(chainReaderFn);
+    if (cantonReadTokenSecret) cantonReadTokenSecret.grantRead(chainReaderFn);
 
     caSigningKey.grant(intakeFn, "kms:Sign", "kms:GetPublicKey");
     mxSigningKey.grant(intakeFn, "kms:Sign", "kms:GetPublicKey");
@@ -463,6 +478,7 @@ export class TokenizedCashStack extends cdk.Stack {
     new cdk.CfnOutput(this, "EventBusName", { value: eventBus.eventBusName });
     if (cantonTokenSecret) {
       new cdk.CfnOutput(this, "CantonLedgerTokenSecretArn", { value: cantonTokenSecret.secretArn });
+      new cdk.CfnOutput(this, "CantonLedgerReadTokenSecretArn", { value: cantonReadTokenSecret!.secretArn });
     }
 
     // --- cdk-nag suppressions (AwsSolutionsChecks) ---

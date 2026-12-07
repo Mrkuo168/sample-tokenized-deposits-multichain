@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: tokenized-cash/package-lock.json
       - run: npm ci
@@ -29,7 +29,7 @@ jobs:
       - name: cdk synth (Besu + Canton)
         run: >
           npx cdk synth -q
-          -c cantonLedgerUrl=http://canton-participant.internal:7575
+          -c cantonLedgerUrl=https://canton-participant.internal:7575
           -c cantonIssuerParty=BankABC::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           -c cantonCaParty=AbcCA::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
           -c cantonMxParty=AbcMX::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc

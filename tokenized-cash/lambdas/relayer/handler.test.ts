@@ -10,6 +10,11 @@ jest.mock("../../lib/dynamo", () => ({
 
 const adapter = { submit: jest.fn(), isExecuted: jest.fn() };
 jest.mock("../../lib/chains", () => ({ getAdapter: () => adapter }));
+const verify = jest.fn();
+jest.mock("../../lib/chains/canton/verify", () => ({
+  cantonAllowedSigners: async () => ["0x1"],
+  verifyCantonInstruction: (...args: unknown[]) => verify(...args),
+}));
 
 process.env.CHAIN = "CANTON";
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -39,6 +44,7 @@ beforeEach(() => {
   updates.length = 0;
   adapter.submit.mockReset();
   adapter.isExecuted.mockReset();
+  verify.mockReset();
 });
 
 describe("relayer", () => {
@@ -59,6 +65,16 @@ describe("relayer", () => {
     adapter.submit.mockRejectedValue(new Error("Insufficient unlocked balance"));
     adapter.isExecuted.mockResolvedValue(false);
     await handler(streamEvent("CANTON"));
+    expect(updates.map((u) => u[1])).toEqual(["FAILED"]);
+  });
+
+  it("refuses a Canton instruction whose signature does not verify", async () => {
+    verify.mockImplementation(() => {
+      throw new Error("CSI signer 0xdead is not an authorized bank key");
+    });
+    adapter.isExecuted.mockResolvedValue(false);
+    await handler(streamEvent("CANTON"));
+    expect(adapter.submit).not.toHaveBeenCalled();
     expect(updates.map((u) => u[1])).toEqual(["FAILED"]);
   });
 
