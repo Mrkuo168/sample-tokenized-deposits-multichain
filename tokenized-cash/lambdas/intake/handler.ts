@@ -1,7 +1,10 @@
 import { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { randomBytes } from "crypto";
 import { keccak256 as ethKeccak256 } from "ethers";
-import { buildCsi, hashTypedData, idempotencyKey, clientIdempotencyKey } from "../../lib/csi";
+import { idempotencyKey, clientIdempotencyKey } from "../../lib/csi";
+import { prepareInstruction, signInstruction } from "../../lib/instruction";
+import { ChainRefs, resolveRefs, signingDomain } from "../../lib/chains/domain";
+import { toDamlDecimal } from "../../lib/chains/canton/identity";
 import { KmsSigner } from "../../lib/kmsSigner";
 import {
   putInstruction,
@@ -13,7 +16,15 @@ import {
   putCollateralLock,
 } from "../../lib/dynamo";
 import { resolveFxRate, convertCadToMxn } from "../../lib/fx";
-import { CHAIN_ID, INTENT, LIFECYCLE_STATUS, POSTING_STATUS, COLLATERAL_STATUS } from "../../lib/constants";
+import {
+  CHAIN,
+  ChainKind,
+  INTENT,
+  LIFECYCLE_STATUS,
+  POSTING_STATUS,
+  COLLATERAL_STATUS,
+  parseChain,
+} from "../../lib/constants";
 import {
   InstructionRecord,
   IdempotencyRecord,
@@ -35,8 +46,7 @@ function formatUnits(raw: string | bigint): string {
 
 const KMS_KEY_ID_CA = process.env.KMS_KEY_ID_CA!;
 const KMS_KEY_ID_MX = process.env.KMS_KEY_ID_MX!;
-const SETTLEMENT_CONTRACT = process.env.SETTLEMENT_CONTRACT!;
-const ALLOWED_CHAIN_ID = parseInt(process.env.ALLOWED_CHAIN_ID || String(CHAIN_ID));
+const DEFAULT_CHAIN = parseChain(process.env.DEFAULT_CHAIN);
 
 const caSigner = new KmsSigner(KMS_KEY_ID_CA);
 const mxSigner = new KmsSigner(KMS_KEY_ID_MX);
@@ -124,6 +134,7 @@ async function replayResponse(idemKey: string): Promise<APIGatewayProxyResult> {
     if (instr) {
       return respond(200, {
         instructionId: instr.pk,
+        chain: instr.chain || CHAIN.BESU,
         status: instr.status,
         signer: instr.signer,
         fxRate: instr.fxRate,
@@ -137,43 +148,58 @@ async function replayResponse(idemKey: string): Promise<APIGatewayProxyResult> {
 }
 
 async function handleMint(body: MintRequest, clientKey?: string): Promise<APIGatewayProxyResult> {
-  const { asset, amount, toParty, reference, entity, segregatedAccountId } = body;
-  if (!asset || !amount || !toParty) {
+  const { amount, toParty, reference, entity, segregatedAccountId } = body;
+  let chain: ChainKind;
+  try {
+    chain = parseChain(body.chain, DEFAULT_CHAIN);
+  } catch (err: any) {
+    return respond(400, { error: err.message });
+  }
+  // Besu needs the token address; on Canton the instrument defaults to CANTON_SYMBOL.
+  const asset = body.asset;
+  if ((!asset && chain === CHAIN.BESU) || !amount || !toParty) {
     return respond(400, { error: "Missing required fields: asset, amount, toParty" });
   }
 
   const amountBigInt = BigInt(amount);
-  const now = Math.floor(Date.now() / 1000);
   const nonce = "0x" + randomBytes(32).toString("hex");
-  const fromParty = "0x" + "00".repeat(20);
+
+  let refs: ChainRefs;
+  try {
+    if (chain === CHAIN.CANTON) toDamlDecimal(amountBigInt);
+    refs = resolveRefs(chain, { asset, toParty });
+  } catch (err: any) {
+    return respond(400, { error: err.message });
+  }
+  const domain = signingDomain(chain);
 
   const { idemKey, messageDigest } = resolveIdempotency(clientKey, reference, {
-    asset,
+    asset: refs.asset,
     amount: amountBigInt,
-    fromParty,
-    toParty,
+    fromParty: refs.fromParty,
+    toParty: refs.toParty,
     intent: INTENT.MINT_ONLY,
-    chainId: ALLOWED_CHAIN_ID,
+    chainId: domain.chainId,
   });
 
-  const csi = buildCsi({
-    messageDigest,
-    asset,
-    amount: amountBigInt,
-    fromParty,
-    toParty,
-    valueTime: now,
-    createdAt: now,
-    expiry: now + 3600,
+  const prepared = prepareInstruction({
+    chain,
     intent: INTENT.MINT_ONLY,
-    chainId: ALLOWED_CHAIN_ID,
+    entity: entity || "CA",
+    asset,
+    toParty,
+    amount: amountBigInt,
+    messageDigest,
     nonce,
+    idempotencyKey: idemKey,
+    reference,
   });
+  const instructionId = prepared.record.pk;
 
   const idempRecord: IdempotencyRecord = {
     pk: idemKey,
     sk: "IDEMPOTENCY",
-    instructionId: csi.instructionId,
+    instructionId,
     createdAt: Date.now(),
     ttl: Math.floor(Date.now() / 1000) + 86400,
   };
@@ -183,46 +209,19 @@ async function handleMint(body: MintRequest, clientKey?: string): Promise<APIGat
     return await replayResponse(idemKey);
   }
 
-  // Sign with CA's KMS key (CA authorizes mints)
-  const digest = hashTypedData(csi, SETTLEMENT_CONTRACT);
-  const sigResult = await caSigner.signDigest(digest);
-
-  const record: InstructionRecord = {
-    pk: csi.instructionId,
-    sk: "INSTRUCTION",
-    status: LIFECYCLE_STATUS.FUNDED,
-    entity: entity || "CA",
-    intent: csi.intent,
-    asset: csi.asset,
-    amount: csi.amount.toString(),
-    fromParty: csi.fromParty,
-    toParty: csi.toParty,
-    valueTime: csi.valueTime,
-    createdAt: csi.createdAt,
-    expiry: csi.expiry,
-    chainId: csi.chainId,
-    nonce: csi.nonce,
-    messageDigest: csi.messageDigest,
-    signature: sigResult.signature,
-    signer: sigResult.signer,
-    idempotencyKey: idemKey,
-    reference,
-    updatedAt: Date.now(),
-    createdTimestamp: Date.now(),
-    gsiStatus: `STATUS#${LIFECYCLE_STATUS.FUNDED}`,
-  };
-
+  // Sign with CA's KMS key (CA authorizes mints) — same key and EIP-712 envelope on both chains.
+  const record = await signInstruction(prepared, caSigner);
   await putInstruction(record);
 
   // Off-chain collateral lock: record the segregated account backing this mint.
-  // Mirrors the RedemptionPostingRecord pattern on the MX side.
+  // One collateral pool backs the deposit token on every chain.
   const accountRef = segregatedAccountId || "ACCT-CA-SGR-DEFAULT";
   const collateral: CollateralLockRecord = {
-    pk: csi.instructionId,
+    pk: instructionId,
     sk: "COLLATERAL",
     status: COLLATERAL_STATUS.LOCKED,
     currency: "CAD",
-    cadAmount: csi.amount.toString(),
+    cadAmount: record.amount,
     accountRef,
     reference,
     lockedAt: Date.now(),
@@ -231,31 +230,46 @@ async function handleMint(body: MintRequest, clientKey?: string): Promise<APIGat
   await putCollateralLock(collateral);
 
   await putAudit({
-    pk: csi.instructionId,
+    pk: instructionId,
     sk: `AUDIT#${Date.now()}#FUNDED`,
     status: LIFECYCLE_STATUS.FUNDED,
     timestamp: Date.now(),
-    detail: `Mint instruction created — ${formatUnits(csi.amount)} tCAD. ` +
+    detail: `Mint instruction created on ${chain} — ${formatUnits(record.amount)} tCAD. ` +
       `CAD collateral LOCKED in segregated account ${accountRef}`,
   });
 
   return respond(201, {
-    instructionId: csi.instructionId,
+    instructionId,
+    chain,
     status: LIFECYCLE_STATUS.FUNDED,
-    signer: sigResult.signer,
+    signer: record.signer,
     collateral: { status: COLLATERAL_STATUS.LOCKED, accountRef },
   });
 }
 
 async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<APIGatewayProxyResult> {
   const { asset, amount, fromParty, toParty, reference, beneficiary } = body;
-  if (!asset || !amount || !fromParty || !toParty) {
+  let chain: ChainKind;
+  try {
+    chain = parseChain(body.chain, DEFAULT_CHAIN);
+  } catch (err: any) {
+    return respond(400, { error: err.message });
+  }
+  if ((!asset && chain === CHAIN.BESU) || !amount || !fromParty || !toParty) {
     return respond(400, { error: "Missing required fields: asset, amount, fromParty, toParty" });
   }
 
   const amountBigInt = BigInt(amount);
-  const now = Math.floor(Date.now() / 1000);
   const nonce = "0x" + randomBytes(32).toString("hex");
+
+  let refs: ChainRefs;
+  try {
+    if (chain === CHAIN.CANTON) toDamlDecimal(amountBigInt);
+    refs = resolveRefs(chain, { asset, fromParty, toParty });
+  } catch (err: any) {
+    return respond(400, { error: err.message });
+  }
+  const domain = signingDomain(chain);
 
   // Resolve and snapshot the FX rate BEFORE writing any state. A redemption must
   // record the rate it settled at, so if no rate is available we reject up front
@@ -278,32 +292,33 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
   }
 
   const { idemKey, messageDigest } = resolveIdempotency(clientKey, reference, {
-    asset,
+    asset: refs.asset,
     amount: amountBigInt,
-    fromParty,
-    toParty,
+    fromParty: refs.fromParty,
+    toParty: refs.toParty,
     intent: INTENT.BURN_ONLY,
-    chainId: ALLOWED_CHAIN_ID,
+    chainId: domain.chainId,
   });
 
-  const csi = buildCsi({
-    messageDigest,
+  const prepared = prepareInstruction({
+    chain,
+    intent: INTENT.BURN_ONLY,
+    entity: "MX",
     asset,
-    amount: amountBigInt,
     fromParty,
     toParty,
-    valueTime: now,
-    createdAt: now,
-    expiry: now + 3600,
-    intent: INTENT.BURN_ONLY,
-    chainId: ALLOWED_CHAIN_ID,
+    amount: amountBigInt,
+    messageDigest,
     nonce,
+    idempotencyKey: idemKey,
+    reference,
   });
+  const instructionId = prepared.record.pk;
 
   const idempRecord: IdempotencyRecord = {
     pk: idemKey,
     sk: "IDEMPOTENCY",
-    instructionId: csi.instructionId,
+    instructionId,
     createdAt: Date.now(),
     ttl: Math.floor(Date.now() / 1000) + 86400,
   };
@@ -314,39 +329,17 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
   }
 
   // Sign with MX's KMS key (MX authorizes burns/redeems of their own tokens)
-  const digest = hashTypedData(csi, SETTLEMENT_CONTRACT);
-  const sigResult = await mxSigner.signDigest(digest);
+  const signed = await signInstruction(prepared, mxSigner);
 
   const mxnBeneficiary = beneficiary || "Bank ABC Mexico — MXN Operating Account";
   const nowMs = Date.now();
 
   const record: InstructionRecord = {
-    pk: csi.instructionId,
-    sk: "INSTRUCTION",
-    status: LIFECYCLE_STATUS.FUNDED,
-    entity: "MX",
-    intent: csi.intent,
-    asset: csi.asset,
-    amount: csi.amount.toString(),
-    fromParty: csi.fromParty,
-    toParty: csi.toParty,
-    valueTime: csi.valueTime,
-    createdAt: csi.createdAt,
-    expiry: csi.expiry,
-    chainId: csi.chainId,
-    nonce: csi.nonce,
-    messageDigest: csi.messageDigest,
-    signature: sigResult.signature,
-    signer: sigResult.signer,
+    ...signed,
     fxRate,
     fxSource,
     fxTimestamp,
     mxnAmount: mxnAmount.toString(),
-    idempotencyKey: idemKey,
-    reference,
-    updatedAt: nowMs,
-    createdTimestamp: nowMs,
-    gsiStatus: `STATUS#${LIFECYCLE_STATUS.FUNDED}`,
   };
 
   await putInstruction(record);
@@ -354,10 +347,10 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
   // Off-chain MXN payout record: PENDING until the burn is confirmed on-chain,
   // then flipped to POSTED by the stage handler (simulated disbursement).
   const posting: RedemptionPostingRecord = {
-    pk: csi.instructionId,
+    pk: instructionId,
     sk: "REDEMPTION",
     status: POSTING_STATUS.PENDING,
-    cadAmount: csi.amount.toString(),
+    cadAmount: record.amount,
     fxRate,
     fxSource,
     fxTimestamp,
@@ -370,20 +363,21 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
   await putRedemptionPosting(posting);
 
   await putAudit({
-    pk: csi.instructionId,
+    pk: instructionId,
     sk: `AUDIT#${Date.now()}#FUNDED`,
     status: LIFECYCLE_STATUS.FUNDED,
     timestamp: Date.now(),
     detail:
-      `Redeem instruction created — ${formatUnits(csi.amount)} tCAD at ` +
+      `Redeem instruction created on ${chain} — ${formatUnits(record.amount)} tCAD at ` +
       `${fxRate / 1000} CAD→MXN (${fxSource}). ` +
       `Off-chain MXN payout of ${formatUnits(mxnAmount)} MXN pending`,
   });
 
   return respond(201, {
-    instructionId: csi.instructionId,
+    instructionId,
+    chain,
     status: LIFECYCLE_STATUS.FUNDED,
-    signer: sigResult.signer,
+    signer: record.signer,
     fxRate,
     fxSource,
     mxnAmount: mxnAmount.toString(),

@@ -1,11 +1,11 @@
 import { EventBridgeEvent } from "aws-lambda";
 import { randomBytes } from "crypto";
 import { keccak256 as ethKeccak256 } from "ethers";
-import { buildCsi, hashTypedData } from "../../lib/csi";
+import { buildSignedInstruction } from "../../lib/instruction";
 import { KmsSigner } from "../../lib/kmsSigner";
 import { putInstruction, getInstruction, updateStatus, putAudit, getRedemptionPosting, updateRedemptionPostingStatus, getCollateralLock, updateCollateralLockStatus, queryLockedCollateral, putReconciliation } from "../../lib/dynamo";
-import { CHAIN_ID, INTENT, LIFECYCLE_STATUS, ENTITY, POSTING_STATUS, COLLATERAL_STATUS, RECONCILIATION_STATUS } from "../../lib/constants";
-import { InstructionRecord, ReconciliationRecord } from "../../lib/types";
+import { CHAIN, parseChain, INTENT, LIFECYCLE_STATUS, ENTITY, POSTING_STATUS, COLLATERAL_STATUS, RECONCILIATION_STATUS } from "../../lib/constants";
+import { ReconciliationRecord } from "../../lib/types";
 
 // Format smallest-unit bigint to readable token units (18 decimals).
 function formatUnits(raw: string | bigint): string {
@@ -17,14 +17,14 @@ function formatUnits(raw: string | bigint): string {
 }
 
 const KMS_KEY_ID_CA = process.env.KMS_KEY_ID_CA!;
-const SETTLEMENT_CONTRACT = process.env.SETTLEMENT_CONTRACT!;
-const ALLOWED_CHAIN_ID = parseInt(process.env.ALLOWED_CHAIN_ID || String(CHAIN_ID));
 const MX_WALLET = process.env.MX_WALLET!;
+const CANTON_MX_PARTY = process.env.CANTON_MX_PARTY || "";
 
 const caSigner = new KmsSigner(KMS_KEY_ID_CA);
 
 interface LifecycleDetail {
   instructionId: string;
+  chain?: string; // absent on events from pre-multichain watchers = BESU
   status: string;
   intent: number;
   entity: string;
@@ -57,64 +57,48 @@ export async function handler(
 }
 
 async function handleMinted(detail: LifecycleDetail): Promise<void> {
-  // After MINT on CA side → initiate BURN_AND_MINT (transfer CA→MX)
+  // After MINT on CA side → initiate BURN_AND_MINT (transfer CA→MX) on the same chain.
   if (detail.entity !== ENTITY.CA) return;
 
-  const now = Math.floor(Date.now() / 1000);
+  const chain = parseChain(detail.chain, CHAIN.BESU);
+  const mint = chain === CHAIN.CANTON ? await getInstruction(detail.instructionId) : null;
+  if (chain === CHAIN.CANTON && !mint?.cantonToParty) {
+    throw new Error(`Canton mint ${detail.instructionId} has no cantonToParty`);
+  }
+  const mxParty = chain === CHAIN.CANTON ? CANTON_MX_PARTY : MX_WALLET;
+  if (!mxParty) throw new Error(`No MX destination configured for ${chain}`);
+
   const nonce = "0x" + randomBytes(32).toString("hex");
   const messageDigest = ethKeccak256(
     new TextEncoder().encode(`transfer-${detail.instructionId}`)
   );
 
-  const csi = buildCsi({
-    messageDigest,
-    asset: detail.asset,
-    amount: BigInt(detail.amount),
-    fromParty: detail.toParty, // CA wallet that just got minted
-    toParty: MX_WALLET,
-    valueTime: now,
-    createdAt: now,
-    expiry: now + 3600,
-    intent: INTENT.BURN_AND_MINT,
-    chainId: ALLOWED_CHAIN_ID,
-    nonce,
-  });
-
-  const digest = hashTypedData(csi, SETTLEMENT_CONTRACT);
-  const sigResult = await caSigner.signDigest(digest);
-
-  const record: InstructionRecord = {
-    pk: csi.instructionId,
-    sk: "INSTRUCTION",
-    status: LIFECYCLE_STATUS.FUNDED,
-    entity: ENTITY.CA,
-    intent: INTENT.BURN_AND_MINT,
-    asset: csi.asset,
-    amount: csi.amount.toString(),
-    fromParty: csi.fromParty,
-    toParty: csi.toParty,
-    valueTime: csi.valueTime,
-    createdAt: csi.createdAt,
-    expiry: csi.expiry,
-    chainId: csi.chainId,
-    nonce: csi.nonce,
-    messageDigest: csi.messageDigest,
-    signature: sigResult.signature,
-    signer: sigResult.signer,
-    idempotencyKey: `transfer-${detail.instructionId}`,
-    reference: `transfer from mint ${detail.instructionId}`,
-    updatedAt: Date.now(),
-    createdTimestamp: Date.now(),
-    gsiStatus: `STATUS#${LIFECYCLE_STATUS.FUNDED}`,
-  };
+  const record = await buildSignedInstruction(
+    {
+      chain,
+      intent: INTENT.BURN_AND_MINT,
+      entity: ENTITY.CA,
+      // Besu: token address + CA wallet that just got minted.
+      // Canton: instrument symbol + CA party id that just got minted.
+      asset: chain === CHAIN.CANTON ? mint!.cantonAsset : detail.asset,
+      fromParty: chain === CHAIN.CANTON ? mint!.cantonToParty : detail.toParty,
+      toParty: mxParty,
+      amount: BigInt(detail.amount),
+      messageDigest,
+      nonce,
+      idempotencyKey: `transfer-${detail.instructionId}`,
+      reference: `transfer from mint ${detail.instructionId}`,
+    },
+    caSigner
+  );
 
   await putInstruction(record);
   await putAudit({
-    pk: csi.instructionId,
+    pk: record.pk,
     sk: `AUDIT#${Date.now()}#FUNDED`,
     status: LIFECYCLE_STATUS.FUNDED,
     timestamp: Date.now(),
-    detail: `Transfer CA→MX initiated from mint ${detail.instructionId}`,
+    detail: `Transfer CA→MX initiated on ${chain} from mint ${detail.instructionId}`,
   });
 
   await putAudit({
@@ -122,10 +106,10 @@ async function handleMinted(detail: LifecycleDetail): Promise<void> {
     sk: `AUDIT#${Date.now()}#TRANSFER_INITIATED`,
     status: LIFECYCLE_STATUS.MINTED,
     timestamp: Date.now(),
-    detail: `Transfer ${csi.instructionId} created for CA→MX`,
+    detail: `Transfer ${record.pk} created for CA→MX`,
   });
 
-  console.log(`Stage: created transfer ${csi.instructionId} (CA→MX)`);
+  console.log(`Stage: created transfer ${record.pk} (CA→MX) on ${chain}`);
 }
 
 async function handleTransferred(detail: LifecycleDetail): Promise<void> {

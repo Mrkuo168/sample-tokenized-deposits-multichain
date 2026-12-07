@@ -1,9 +1,10 @@
-import { LifecycleStatus, PostingStatus, CollateralStatus, ReconciliationStatus } from "./constants";
+import { ChainKind, LifecycleStatus, PostingStatus, CollateralStatus, ReconciliationStatus } from "./constants";
 
 export interface InstructionRecord {
   pk: string; // instructionId (bytes32 hex)
   sk: string; // "INSTRUCTION"
   status: LifecycleStatus;
+  chain?: ChainKind; // settlement ledger; absent on legacy records = BESU
   entity: string; // "CA" | "MX"
   intent: number;
   asset: string;
@@ -19,6 +20,13 @@ export interface InstructionRecord {
   signature?: string;
   signer?: string;
   txHash?: string;
+  chainRef?: string; // ledger proof: Besu tx hash, or Canton updateId
+  // Canton-native identifiers. On Canton the CSI's address-typed fields
+  // (asset/fromParty/toParty) hold keccak-derived addresses of these values so
+  // the same EIP-712 envelope can be signed for both ledgers.
+  cantonAsset?: string; // instrument symbol, e.g. "tCAD"
+  cantonFromParty?: string; // Canton party id (hint::fingerprint)
+  cantonToParty?: string;
   fxRate?: number; // integer basis: 14045 = 14.045
   fxSource?: string; // e.g. "bankofcanada:2026-06-04" or "manual"
   fxTimestamp?: number; // epoch ms the rate was effective when snapshotted
@@ -104,7 +112,8 @@ export interface ReconciliationRecord {
 }
 
 export interface MintRequest {
-  asset: string;
+  chain?: string; // "BESU" (default) | "CANTON"
+  asset: string; // Besu: token address; Canton: instrument symbol (optional, defaults to CANTON_SYMBOL)
   amount: string;
   toParty: string;
   reference?: string;
@@ -114,7 +123,8 @@ export interface MintRequest {
 }
 
 export interface RedeemRequest {
-  asset: string;
+  chain?: string; // "BESU" (default) | "CANTON"
+  asset: string; // Besu: token address; Canton: instrument symbol
   amount: string;
   fromParty: string;
   toParty: string;

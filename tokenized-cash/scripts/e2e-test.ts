@@ -9,13 +9,21 @@
  *   CA_WALLET   - CA entity wallet address
  *   MX_WALLET   - MX entity wallet address
  *   TOKEN_ADDR  - Deployed tCAD token address
+ *
+ * Multi-chain:
+ *   CHAIN=canton runs the same lifecycle on Canton. CA_WALLET / MX_WALLET are
+ *   then Canton party ids (see canton-localnet/parties.json) and TOKEN_ADDR is
+ *   the instrument symbol (defaults to tCAD).
  */
 
 const API_URL = process.env.API_URL!;
 const API_KEY = process.env.API_KEY!;
 const CA_WALLET = process.env.CA_WALLET!;
 const MX_WALLET = process.env.MX_WALLET!;
-const TOKEN_ADDR = process.env.TOKEN_ADDR!;
+const CHAIN = (process.env.CHAIN || "besu").toUpperCase();
+const IS_CANTON = CHAIN === "CANTON";
+const TOKEN_ADDR = process.env.TOKEN_ADDR || (IS_CANTON ? "tCAD" : "");
+const Q = `chain=${CHAIN.toLowerCase()}`;
 
 async function apiCall(path: string, body: object): Promise<any> {
   const res = await fetch(`${API_URL}${path}`, {
@@ -24,7 +32,7 @@ async function apiCall(path: string, body: object): Promise<any> {
       "Content-Type": "application/json",
       "x-api-key": API_KEY,
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ chain: CHAIN, ...body }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(`${path} failed: ${res.status} ${JSON.stringify(data)}`);
@@ -42,7 +50,7 @@ async function waitForExecution(instructionId: string, timeoutMs = 120000): Prom
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await new Promise((r) => setTimeout(r, 5000));
-    const result = await apiGet(`/chain/executed?instructionId=${instructionId}`);
+    const result = await apiGet(`/chain/executed?instructionId=${encodeURIComponent(instructionId)}&${Q}`);
     if (result.executed) {
       console.log(`   ✓ ${instructionId.slice(0, 10)}... executed on-chain`);
       return true;
@@ -56,7 +64,7 @@ async function waitForBalance(address: string, minBalance: string, timeoutMs = 1
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     await new Promise((r) => setTimeout(r, 5000));
-    const result = await apiGet(`/chain/balance?address=${address}`);
+    const result = await apiGet(`/chain/balance?address=${encodeURIComponent(address)}&${Q}`);
     if (BigInt(result.balanceRaw || "0") >= BigInt(minBalance)) {
       console.log(`   ✓ ${address.slice(0, 10)}... balance: ${result.balance}`);
       return true;
@@ -72,7 +80,7 @@ async function main() {
     process.exit(1);
   }
 
-  console.log("=== Tokenized Deposits E2E Test ===");
+  console.log(`=== Tokenized Deposits E2E Test (${CHAIN}) ===`);
   console.log(`API: ${API_URL}`);
   console.log(`CA Wallet: ${CA_WALLET}`);
   console.log(`MX Wallet: ${MX_WALLET}`);
@@ -198,7 +206,7 @@ async function main() {
 
   // Step 7: Verify token supply is back to 0
   console.log("\n7. Verifying final state...");
-  const tokenState = await apiGet("/chain/token");
+  const tokenState = await apiGet(`/chain/token?${Q}`);
   console.log(`   Total supply: ${tokenState.totalSupply} tCAD`);
 
   // Step 8: Check FX conversion

@@ -8,6 +8,10 @@ A reference sample that demonstrates how two branches of the same bank can settl
 
 Bank ABC Canada (CA) and Bank ABC Mexico (MX) share a private Besu network. CA locks CAD in a collateral account, mints tokenized CAD (tCAD) on-chain, and the system auto-transfers it to MX. MX then redeems (burns) the tokens; the FX rate is captured at redemption and the equivalent MXN payout is tracked off-chain through to completion.
 
+> **Multi-chain fork.** This copy adds a Canton Network path next to Besu: same
+> control plane, a `chain` field on every instruction, a Daml DepositToken
+> package and a Canton relayer/watcher. See [docs/MULTICHAIN.md](docs/MULTICHAIN.md).
+
 ## Contents
 
 - [Solution Architecture](#solution-architecture) — the big picture

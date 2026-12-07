@@ -14,3 +14,10 @@ cdk.context.json
 # Foundry / Solidity build artifacts
 **/contracts/out/
 **/contracts/cache/
+
+# Daml build output
+**/.daml/
+canton-localnet/parties.json
+canton-localnet/setup-input.json
+canton-localnet/setup-output.json
+canton-localnet/log/

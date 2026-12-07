@@ -1,0 +1,48 @@
+// Canton console bootstrap for the multichain LocalNet.
+// Run from this directory:  $CANTON_HOME/bin/canton daemon -c canton.conf --bootstrap bootstrap.canton
+//
+// 1. Bootstraps the bank's private synchronizer "deposits".
+// 2. Connects participant1 and uploads the DepositToken DAR.
+// 3. Allocates the bank parties (issuer, CA branch, MX branch) and the regulator.
+//    Option B: all are hosted on participant1. In production the regulator runs
+//    its own participant and observes through the synchronizer.
+// 4. Creates the Ledger API user the AWS relayer uses (actAs bank parties).
+// 5. Writes parties.json and setup-input.json for the Daml setup script.
+
+import com.digitalasset.canton.config.RequireTypes.PositiveInt
+import com.digitalasset.canton.version.ProtocolVersion
+
+bootstrap.synchronizer(
+  synchronizerName = "deposits",
+  sequencers = Seq(sequencer1),
+  mediators = Seq(mediator1),
+  synchronizerOwners = Seq(sequencer1),
+  synchronizerThreshold = PositiveInt.one,
+  staticSynchronizerParameters = StaticSynchronizerParameters.defaultsWithoutKMS(ProtocolVersion.latest),
+)
+
+participant1.synchronizers.connect_local(sequencer1, alias = "deposits")
+participant1.dars.upload("../tokenized-cash/daml/deposit-token/.daml/dist/deposit-token-0.1.0.dar")
+
+val issuer    = participant1.parties.enable("BankABC")
+val ca        = participant1.parties.enable("AbcCA")
+val mx        = participant1.parties.enable("AbcMX")
+val regulator = participant1.parties.enable("Regulator")
+
+participant1.ledger_api.users.create(
+  id = "tokenized-cash-relayer",
+  actAs = Set(issuer, ca, mx),
+  readAs = Set(regulator),
+  primaryParty = Some(issuer),
+)
+
+def write(path: String, body: String): Unit =
+  java.nio.file.Files.write(java.nio.file.Paths.get(path), body.getBytes("UTF-8"))
+
+write("parties.json",
+  s"""{"issuer":"${issuer.toProtoPrimitive}","ca":"${ca.toProtoPrimitive}","mx":"${mx.toProtoPrimitive}","regulator":"${regulator.toProtoPrimitive}"}""")
+
+write("setup-input.json",
+  s"""{"issuer":"${issuer.toProtoPrimitive}","ca":"${ca.toProtoPrimitive}","mx":"${mx.toProtoPrimitive}","regulator":"${regulator.toProtoPrimitive}","symbol":"tCAD","currency":"CAD","supplyCap":"1000000.0","collateralAccountRef":"ACCT-CA-SGR-001"}""")
+
+println("LocalNet ready: parties.json and setup-input.json written")
