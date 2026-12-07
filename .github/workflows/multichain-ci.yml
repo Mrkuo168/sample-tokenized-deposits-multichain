@@ -60,3 +60,19 @@ jobs:
         run: |
           dpm build
           dpm test
+
+  solidity:
+    name: Solidity (forge test + Slither)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tokenized-cash/contracts
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - name: forge test
+        run: forge test -vv
+      - name: Slither (fail on medium or higher)
+        run: |
+          python3 -m pip install --quiet slither-analyzer==0.11.6
+          slither . --filter-paths "test/" --fail-medium

@@ -239,6 +239,14 @@ async function main() {
   const signedConsumer = await signTx(consumerData, startNonce + 2, 10_000_000);
   const signedToken = await signTx(tokenData, startNonce + 3, 5_000_000);
 
+  // Register the token with its issuance ceiling (SettlementConsumer refuses
+  // unregistered assets and mints above the cap). TOKEN_SUPPLY_CAP is in whole
+  // tokens and should track the deposit liability set aside for this token.
+  const supplyCapTokens = BigInt(process.env.TOKEN_SUPPLY_CAP || "1000000000");
+  if (supplyCapTokens <= 0n) throw new Error("TOKEN_SUPPLY_CAP must be positive");
+  const capData = iConsumer.encodeFunctionData("setAssetSupplyCap", [tokenAddr, supplyCapTokens * 10n ** 18n]);
+  const signedCap = await signTx(capData, startNonce + 4, 500_000, consumerAddr);
+
   // Deploy sequentially
   console.log("\nDeploying KeyRegistry...");
   const txHash1 = await sendRawTx(instanceId, signedRegistry);
@@ -263,6 +271,12 @@ async function main() {
   const receipt3 = await waitForReceipt(instanceId, txHash3);
   if (receipt3.status !== "0x1") throw new Error(`Token deploy reverted: ${txHash3}`);
   console.log(`  OK: ${receipt3.contractAddress} (gas: ${parseInt(receipt3.gasUsed, 16)})`);
+
+  console.log(`Registering token supply cap (${supplyCapTokens} tokens)...`);
+  const txHash4 = await sendRawTx(instanceId, signedCap);
+  const receipt4 = await waitForReceipt(instanceId, txHash4);
+  if (receipt4.status !== "0x1") throw new Error(`setAssetSupplyCap reverted: ${txHash4}`);
+  console.log("  OK");
 
   console.log("\n=== Deployment Complete ===");
   console.log(`KeyRegistry:        ${receipt1.contractAddress}`);

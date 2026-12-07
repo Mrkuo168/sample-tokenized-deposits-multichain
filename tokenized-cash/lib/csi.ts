@@ -98,6 +98,16 @@ export function idempotencyKey(params: {
   return keccak256(packed);
 }
 
+/**
+ * Idempotency key for a business reference (e.g. the core-banking funding or
+ * debit reference). It deliberately leaves out the chain, asset and amount:
+ * one reference may back exactly one instruction of a given intent across
+ * Besu AND Canton, so the same CAD funding cannot be minted on both ledgers.
+ */
+export function referenceIdempotencyKey(intent: number, reference: string): string {
+  return keccak256(new TextEncoder().encode(`CSI_REFERENCE_V3:${intent}:${reference}`));
+}
+
 /** Derives an idempotency key from a caller-supplied request id. */
 export function clientIdempotencyKey(clientRequestId: string): string {
   return keccak256(new TextEncoder().encode("CSI_CLIENT_IDEMPOTENCY_V1:" + clientRequestId));

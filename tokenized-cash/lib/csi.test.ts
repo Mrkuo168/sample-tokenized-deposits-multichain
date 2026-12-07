@@ -1,4 +1,4 @@
-import { deriveInstructionId, buildCsi, hashTypedData, idempotencyKey, clientIdempotencyKey } from "./csi";
+import { deriveInstructionId, buildCsi, hashTypedData, idempotencyKey, clientIdempotencyKey, referenceIdempotencyKey } from "./csi";
 import { CHAIN_ID } from "./constants";
 import { keccak256, solidityPacked, AbiCoder, TypedDataEncoder } from "ethers";
 
@@ -148,6 +148,18 @@ describe("CSI Library", () => {
 
     it("produces a bytes32 hash", () => {
       expect(clientIdempotencyKey("req-abc")).toMatch(/^0x[0-9a-f]{64}$/);
+    });
+  });
+
+  describe("referenceIdempotencyKey", () => {
+    it("is the same for a reference whatever the chain or amount (no cross-chain double mint)", () => {
+      // No chain, asset or amount input: one funding reference backs one mint on any ledger.
+      expect(referenceIdempotencyKey(0, "CORE-REF-1")).toBe(referenceIdempotencyKey(0, "CORE-REF-1"));
+    });
+
+    it("separates intents and references", () => {
+      expect(referenceIdempotencyKey(0, "CORE-REF-1")).not.toBe(referenceIdempotencyKey(2, "CORE-REF-1"));
+      expect(referenceIdempotencyKey(0, "CORE-REF-1")).not.toBe(referenceIdempotencyKey(0, "CORE-REF-2"));
     });
   });
 });

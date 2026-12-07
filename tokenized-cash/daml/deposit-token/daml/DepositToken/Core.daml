@@ -300,11 +300,15 @@ template Holding
         assertMsg "frozen by issuer: use Holding_Unfreeze" (locker /= issuer)
         create this with locker = owner
 
-    -- | Legal freeze by the issuing bank (stablecoin-ref pattern).
+    -- | Legal freeze by the issuing bank (stablecoin-ref pattern). It also
+    -- applies to a holding that the owner has locked to a third party:
+    -- otherwise an owner could dodge a court-ordered freeze by first locking
+    -- the holding to a friendly party, which would unlock it afterwards.
+    -- The freeze replaces that lock; Holding_Unfreeze returns it to the owner.
     choice Holding_Freeze : ContractId Holding
       controller issuer
       do
-        assertMsg "already frozen or locked" (locker == owner)
+        assertMsg "already frozen" (locker /= issuer)
         audit issuer regulator AK_Freeze symbol amount owner ""
         create this with locker = issuer
 

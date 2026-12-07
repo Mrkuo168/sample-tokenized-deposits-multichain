@@ -1,7 +1,7 @@
 import { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { randomBytes } from "crypto";
 import { keccak256 as ethKeccak256 } from "ethers";
-import { idempotencyKey, clientIdempotencyKey } from "../../lib/csi";
+import { referenceIdempotencyKey, clientIdempotencyKey } from "../../lib/csi";
 import { prepareInstruction, signInstruction } from "../../lib/instruction";
 import { ChainRefs, resolveRefs, signingDomain } from "../../lib/chains/domain";
 import { toDamlDecimal } from "../../lib/chains/canton/identity";
@@ -102,36 +102,61 @@ interface BusinessTuple {
 // Opt-in idempotency: a client key or a reference yields a stable key (so retries
 // dedupe and replay), while neither yields a unique key per request (so identical
 // payments without an identifier are never conflated).
+//
+// A business reference is chain-agnostic and permanent (no TTL): it is the
+// core-banking funding/debit reference, so it may back only one instruction of
+// that intent on any ledger. Otherwise the same CAD funding could be minted
+// once on Besu and again on Canton, or again on the same chain after 24 h.
 function resolveIdempotency(
   clientKey: string | undefined,
   reference: string | undefined,
   tuple: BusinessTuple
-): { idemKey: string; messageDigest: string } {
+): { idemKey: string; messageDigest: string; permanent: boolean } {
   if (clientKey) {
     return {
       idemKey: clientIdempotencyKey(clientKey),
       messageDigest: ethKeccak256(new TextEncoder().encode(clientKey)),
+      permanent: false,
     };
   }
   if (reference) {
     return {
-      idemKey: idempotencyKey({ ...tuple, reference }),
+      idemKey: referenceIdempotencyKey(tuple.intent, reference),
       messageDigest: ethKeccak256(new TextEncoder().encode(reference)),
+      permanent: true,
     };
   }
   const unique = "anon:" + randomBytes(32).toString("hex");
   return {
     idemKey: clientIdempotencyKey(unique),
     messageDigest: ethKeccak256(new TextEncoder().encode(unique)),
+    permanent: false,
   };
 }
 
-// On a duplicate reservation, return the original instruction instead of creating a new one.
-async function replayResponse(idemKey: string): Promise<APIGatewayProxyResult> {
+// On a duplicate reservation, return the original instruction instead of creating
+// a new one. If the key was reused for a different request (other chain, amount
+// or parties), refuse rather than pretend the new request was accepted.
+async function replayResponse(
+  idemKey: string,
+  expected: { chain: ChainKind; amount: bigint; toParty: string; fromParty?: string }
+): Promise<APIGatewayProxyResult> {
   const existing = await getIdempotency(idemKey);
   if (existing?.instructionId) {
     const instr = await getInstruction(existing.instructionId);
     if (instr) {
+      const sameChain = (instr.chain || CHAIN.BESU) === expected.chain;
+      const sameAmount = BigInt(instr.amount) === expected.amount;
+      const native = (v?: string) => (v || "").toLowerCase();
+      const sameTo = native(instr.cantonToParty || instr.toParty) === native(expected.toParty);
+      const sameFrom = !expected.fromParty || native(instr.cantonFromParty || instr.fromParty) === native(expected.fromParty);
+      if (!sameChain || !sameAmount || !sameTo || !sameFrom) {
+        return respond(409, {
+          error: "Idempotency key or reference was already used for a different instruction",
+          instructionId: instr.pk,
+          chain: instr.chain || CHAIN.BESU,
+        });
+      }
       return respond(200, {
         instructionId: instr.pk,
         chain: instr.chain || CHAIN.BESU,
@@ -174,7 +199,7 @@ async function handleMint(body: MintRequest, clientKey?: string): Promise<APIGat
   }
   const domain = signingDomain(chain);
 
-  const { idemKey, messageDigest } = resolveIdempotency(clientKey, reference, {
+  const { idemKey, messageDigest, permanent } = resolveIdempotency(clientKey, reference, {
     asset: refs.asset,
     amount: amountBigInt,
     fromParty: refs.fromParty,
@@ -202,12 +227,12 @@ async function handleMint(body: MintRequest, clientKey?: string): Promise<APIGat
     sk: "IDEMPOTENCY",
     instructionId,
     createdAt: Date.now(),
-    ttl: Math.floor(Date.now() / 1000) + 86400,
+    ...(permanent ? {} : { ttl: Math.floor(Date.now() / 1000) + 86400 }),
   };
 
   const isNew = await putIdempotency(idempRecord);
   if (!isNew) {
-    return await replayResponse(idemKey);
+    return await replayResponse(idemKey, { chain, amount: amountBigInt, toParty });
   }
 
   // Sign with CA's KMS key (CA authorizes mints) — same key and EIP-712 envelope on both chains.
@@ -293,7 +318,7 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
     });
   }
 
-  const { idemKey, messageDigest } = resolveIdempotency(clientKey, reference, {
+  const { idemKey, messageDigest, permanent } = resolveIdempotency(clientKey, reference, {
     asset: refs.asset,
     amount: amountBigInt,
     fromParty: refs.fromParty,
@@ -322,12 +347,12 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
     sk: "IDEMPOTENCY",
     instructionId,
     createdAt: Date.now(),
-    ttl: Math.floor(Date.now() / 1000) + 86400,
+    ...(permanent ? {} : { ttl: Math.floor(Date.now() / 1000) + 86400 }),
   };
 
   const isNew = await putIdempotency(idempRecord);
   if (!isNew) {
-    return await replayResponse(idemKey);
+    return await replayResponse(idemKey, { chain, amount: amountBigInt, toParty, fromParty });
   }
 
   // Sign with MX's KMS key (MX authorizes burns/redeems of their own tokens)
