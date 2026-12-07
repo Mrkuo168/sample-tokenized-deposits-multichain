@@ -132,3 +132,44 @@ test_issuer_cannot_move_customer_funds_alone = do
     exerciseCmd o.caAccount Account_Debit with
       holdingCids = [credit.holdingCid]; amount = 50.0
       supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"
+
+-- | Lowering the cap below outstanding supply blocks new issuance but never
+-- blocks redemption.
+test_burn_allowed_when_cap_lowered : Script ()
+test_burn_allowed_when_cap_lowered = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 500.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  lowered <- submit w.issuer do exerciseCmd o.config IssuerConfig_SetCap with newCap = 100.0
+  submitMustFail w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 1.0; supplyCid = credit.supplyCid; configCid = lowered; instructionId = "0x2"
+  debit <- submit (actAs w.ca <> readAs w.issuer) do
+    exerciseCmd o.caAccount Account_Debit with
+      holdingCids = [credit.holdingCid]; amount = 50.0
+      supplyCid = credit.supplyCid; configCid = lowered; instructionId = "0x3"
+  mSupply <- queryContractId w.issuer debit.supplyCid
+  case mSupply of
+    None -> abort "supply state missing"
+    Some supply -> assertMsg "supply is 450" (supply.totalSupply == 450.0)
+
+-- | A legal freeze can only be lifted through Holding_Unfreeze (audited).
+test_freeze_cannot_be_lifted_by_unlock : Script ()
+test_freeze_cannot_be_lifted_by_unlock = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  frozen <- submit w.issuer do exerciseCmd credit.holdingCid Holding_Freeze
+  submitMustFail w.issuer do exerciseCmd frozen Holding_Unlock
+  _ <- submit w.issuer do exerciseCmd frozen Holding_Unfreeze
+  audits <- query @AuditEvent w.regulator
+  assertMsg "mint, freeze and unfreeze are audited" (length audits == 3)
+  -- the owner cannot fake a freeze by locking to the issuer
+  credit2 <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 10.0; supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"
+  submitMustFail w.ca do exerciseCmd credit2.holdingCid Holding_Lock with newLocker = w.issuer

@@ -135,8 +135,11 @@ export class TokenizedCashStack extends cdk.Stack {
             : {}),
         }
       : {};
-    if (cantonEnabled && !cantonEnv.CANTON_ISSUER_PARTY) {
-      throw new Error("cantonIssuerParty context is required when cantonLedgerUrl is set");
+    if (commonEnv.DEFAULT_CHAIN.toUpperCase() === "CANTON" && !cantonEnabled) {
+      throw new Error("defaultChain=CANTON requires cantonLedgerUrl (and the other canton* context values)");
+    }
+    if (cantonEnabled && (!cantonEnv.CANTON_ISSUER_PARTY || !cantonEnv.CANTON_MX_PARTY)) {
+      throw new Error("cantonIssuerParty and cantonMxParty context values are required when cantonLedgerUrl is set");
     }
     // Intake and stage handlers sign Canton CSIs, so they need the Canton
     // identity (issuer/MX parties, symbol) but never the Ledger API token.

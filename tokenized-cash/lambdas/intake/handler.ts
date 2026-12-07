@@ -161,7 +161,8 @@ async function handleMint(body: MintRequest, clientKey?: string): Promise<APIGat
     return respond(400, { error: "Missing required fields: asset, amount, toParty" });
   }
 
-  const amountBigInt = BigInt(amount);
+  const amountBigInt = parseAmount(amount);
+  if (amountBigInt === null) return respond(400, { error: "amount must be a positive integer in smallest units" });
   const nonce = "0x" + randomBytes(32).toString("hex");
 
   let refs: ChainRefs;
@@ -259,7 +260,8 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
     return respond(400, { error: "Missing required fields: asset, amount, fromParty, toParty" });
   }
 
-  const amountBigInt = BigInt(amount);
+  const amountBigInt = parseAmount(amount);
+  if (amountBigInt === null) return respond(400, { error: "amount must be a positive integer in smallest units" });
   const nonce = "0x" + randomBytes(32).toString("hex");
 
   let refs: ChainRefs;
@@ -383,6 +385,15 @@ async function handleRedeem(body: RedeemRequest, clientKey?: string): Promise<AP
     mxnAmount: mxnAmount.toString(),
     posting: { status: POSTING_STATUS.PENDING, beneficiary: mxnBeneficiary },
   });
+}
+
+/** Positive integer amount in smallest units, or null if malformed. */
+export function parseAmount(amount: unknown): bigint | null {
+  if (typeof amount !== "string" && typeof amount !== "number") return null;
+  const text = String(amount).trim();
+  if (!/^[0-9]+$/.test(text)) return null;
+  const value = BigInt(text);
+  return value > 0n ? value : null;
 }
 
 function respond(statusCode: number, body: object): APIGatewayProxyResult {

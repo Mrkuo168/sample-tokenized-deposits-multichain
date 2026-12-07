@@ -13,6 +13,8 @@ export interface LedgerClientConfig {
   userId: string; // Ledger API user the relayer acts as
   token?: TokenProvider; // bearer JWT; omitted for an unauthenticated LocalNet
   synchronizerId?: string;
+  /** Per-request timeout. Keep it below the Lambda timeout so errors are handled, not killed. */
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -126,6 +128,7 @@ export class LedgerClient {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(this.config.timeoutMs ?? 25_000),
     });
     const text = await res.text();
     let parsed: unknown = text;

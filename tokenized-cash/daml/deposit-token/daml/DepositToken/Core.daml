@@ -47,7 +47,10 @@ template SupplyState
         assertMsg "config symbol mismatch" (config.symbol == symbol)
         let newTotal = totalSupply + delta
         assertMsg "supply cannot go negative" (newTotal >= 0.0)
-        assertMsg ("supply cap exceeded: " <> show config.supplyCap) (newTotal <= config.supplyCap)
+        -- Only issuance is capped. If the cap is lowered below the outstanding
+        -- supply (e.g. collateral shrank), redemptions must still go through.
+        when (delta > 0.0) $
+          assertMsg ("supply cap exceeded: " <> show config.supplyCap) (newTotal <= config.supplyCap)
         create this with totalSupply = newTotal
 
 -- | Onboarding handshake, done once per account (not per mint).
@@ -284,12 +287,17 @@ template Holding
       do
         assertMsg "already locked" (locker == owner)
         assertMsg "cannot lock to self" (newLocker /= owner)
+        -- Locking to the issuer would look like a freeze and dodge its audit trail.
+        assertMsg "cannot lock to the issuer" (newLocker /= issuer)
         create this with locker = newLocker
 
     choice Holding_Unlock : ContractId Holding
       controller locker
       do
         assertMsg "not locked" (locker /= owner)
+        -- An issuer lock is a legal freeze: it is lifted only by
+        -- Holding_Unfreeze, which leaves an AuditEvent for the regulator.
+        assertMsg "frozen by issuer: use Holding_Unfreeze" (locker /= issuer)
         create this with locker = owner
 
     -- | Legal freeze by the issuing bank (stablecoin-ref pattern).
