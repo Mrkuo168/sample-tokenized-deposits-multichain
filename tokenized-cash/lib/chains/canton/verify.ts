@@ -51,6 +51,9 @@ export function verifyCantonInstruction(
   });
   if (csi.instructionId.toLowerCase() !== rec.pk.toLowerCase()) throw new Error("instructionId does not match CSI fields");
   if (csi.expiry < nowSeconds) throw new Error("CSI has expired");
+  // Same bounds as SettlementConsumer on Besu: at most 1 day of validity, 5 minutes of clock skew.
+  if (csi.expiry <= csi.createdAt || csi.expiry - csi.createdAt > 86_400) throw new Error("CSI validity window is too long");
+  if (csi.createdAt > nowSeconds + 300) throw new Error("CSI is dated in the future");
 
   const cfg = cantonEnv(env);
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
