@@ -43,7 +43,8 @@ export interface IdempotencyRecord {
   sk: string; // "IDEMPOTENCY"
   instructionId: string;
   createdAt: number;
-  ttl: number;
+  /** DynamoDB TTL (epoch seconds). Omitted for business references, which never expire. */
+  ttl?: number;
 }
 
 export interface AuditRecord {

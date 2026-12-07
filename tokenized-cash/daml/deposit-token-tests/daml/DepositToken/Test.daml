@@ -173,3 +173,22 @@ test_freeze_cannot_be_lifted_by_unlock = do
     exerciseCmd o.caAccount Account_Credit with
       amount = 10.0; supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"
   submitMustFail w.ca do exerciseCmd credit2.holdingCid Holding_Lock with newLocker = w.issuer
+
+-- | Locking a holding to a third party must not shield it from a legal freeze.
+test_freeze_overrides_owner_lock : Script ()
+test_freeze_overrides_owner_lock = do
+  w <- world
+  let o = w.out
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 50.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
+  locked <- submit w.ca do exerciseCmd credit.holdingCid Holding_Lock with newLocker = w.mx
+  frozen <- submit w.issuer do exerciseCmd locked Holding_Freeze
+  -- the former locker can no longer release it, and the owner cannot spend it
+  submitMustFail w.mx do exerciseCmd frozen Holding_Unlock
+  submitMustFail (actAs w.ca <> readAs w.issuer) do
+    exerciseCmd o.caAccount Account_Debit with
+      holdingCids = [frozen]; amount = 10.0
+      supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"
+  _ <- submit w.issuer do exerciseCmd frozen Holding_Unfreeze
+  pure ()
