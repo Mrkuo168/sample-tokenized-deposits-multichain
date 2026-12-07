@@ -3,7 +3,8 @@
 //
 // 1. Bootstraps the bank's private synchronizer "deposits".
 // 2. Connects participant1 and uploads the DepositToken DAR.
-// 3. Allocates the bank parties (issuer, CA branch, MX branch) and the regulator.
+// 3. Allocates the bank parties (issuer, CA branch, MX branch), the risk-control
+//    party that co-signs issuance controls, and the regulator.
 //    Option B: all are hosted on participant1. In production the regulator runs
 //    its own participant and observes through the synchronizer.
 // 4. Creates the Ledger API user the AWS relayer uses (actAs bank parties).
@@ -28,6 +29,11 @@ val issuer    = participant1.parties.enable("BankABC")
 val ca        = participant1.parties.enable("AbcCA")
 val mx        = participant1.parties.enable("AbcMX")
 val regulator = participant1.parties.enable("Regulator")
+// Co-signs IssuerConfig, SupplyState, Accounts and Holdings. Deliberately NOT
+// granted to the relayer user below: the relayer must not be able to raise the
+// cap, reset supply or create holdings outside Account_Credit. In production
+// host it on a separate participant (or user) operated by risk control.
+val risk      = participant1.parties.enable("RiskControl")
 
 participant1.ledger_api.users.create(
   id = "tokenized-cash-relayer",
@@ -40,9 +46,9 @@ def write(path: String, body: String): Unit =
   java.nio.file.Files.write(java.nio.file.Paths.get(path), body.getBytes("UTF-8"))
 
 write("parties.json",
-  s"""{"issuer":"${issuer.toProtoPrimitive}","ca":"${ca.toProtoPrimitive}","mx":"${mx.toProtoPrimitive}","regulator":"${regulator.toProtoPrimitive}"}""")
+  s"""{"issuer":"${issuer.toProtoPrimitive}","ca":"${ca.toProtoPrimitive}","mx":"${mx.toProtoPrimitive}","regulator":"${regulator.toProtoPrimitive}","riskControl":"${risk.toProtoPrimitive}"}""")
 
 write("setup-input.json",
-  s"""{"issuer":"${issuer.toProtoPrimitive}","ca":"${ca.toProtoPrimitive}","mx":"${mx.toProtoPrimitive}","regulator":"${regulator.toProtoPrimitive}","symbol":"tCAD","currency":"CAD","supplyCap":"1000000.0","collateralAccountRef":"ACCT-CA-SGR-001"}""")
+  s"""{"issuer":"${issuer.toProtoPrimitive}","ca":"${ca.toProtoPrimitive}","mx":"${mx.toProtoPrimitive}","regulator":"${regulator.toProtoPrimitive}","riskControl":"${risk.toProtoPrimitive}","symbol":"tCAD","currency":"CAD","supplyCap":"1000000.0","collateralAccountRef":"ACCT-CA-SGR-001"}""")
 
 println("LocalNet ready: parties.json and setup-input.json written")

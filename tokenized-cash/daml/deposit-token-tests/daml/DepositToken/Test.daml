@@ -4,12 +4,14 @@ import Daml.Script
 import DepositToken.Compliance
 import DepositToken.Core
 import DepositToken.Setup
+import DepositToken.Types
 
 data World = World with
     issuer    : Party
     ca        : Party
     mx        : Party
     regulator : Party
+    risk      : Party
     out       : SetupOutput
 
 world : Script World
@@ -18,11 +20,12 @@ world = do
   ca <- allocateParty "AbcCA"
   mx <- allocateParty "AbcMX"
   regulator <- allocateParty "Regulator"
+  risk <- allocateParty "RiskControl"
   out <- setup SetupInput with
-    issuer; ca; mx; regulator
+    issuer; ca; mx; regulator; riskControl = risk
     symbol = "tCAD"; currency = "CAD"; supplyCap = 1000.0
     collateralAccountRef = "ACCT-CA-SGR-001"
-  pure World with issuer; ca; mx; regulator; out
+  pure World with issuer; ca; mx; regulator; risk; out
 
 balanceOf : Party -> Script Decimal
 balanceOf owner = do
@@ -142,7 +145,7 @@ test_burn_allowed_when_cap_lowered = do
   credit <- submit w.issuer do
     exerciseCmd o.caAccount Account_Credit with
       amount = 500.0; supplyCid = o.supply; configCid = o.config; instructionId = "0x1"
-  lowered <- submit w.issuer do exerciseCmd o.config IssuerConfig_SetCap with newCap = 100.0
+  lowered <- submit (actAs [w.issuer, w.risk]) do exerciseCmd o.config IssuerConfig_SetCap with newCap = 100.0
   submitMustFail w.issuer do
     exerciseCmd o.caAccount Account_Credit with
       amount = 1.0; supplyCid = credit.supplyCid; configCid = lowered; instructionId = "0x2"
@@ -192,3 +195,37 @@ test_freeze_overrides_owner_lock = do
       supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0x2"
   _ <- submit w.issuer do exerciseCmd frozen Holding_Unfreeze
   pure ()
+
+-- | M-3: the relayer holds actAs for the issuer and the account owners, but not
+-- for risk control. It must not be able to issue value outside Account_Credit.
+test_relayer_cannot_bypass_supply_cap : Script ()
+test_relayer_cannot_bypass_supply_cap = do
+  w <- world
+  let o = w.out
+  let relayer = actAs [w.issuer, w.ca, w.mx]
+  -- a holding created directly, skipping SupplyState
+  submitMustFail relayer do
+    createCmd Holding with
+      issuer = w.issuer; riskControl = w.risk; owner = w.ca; regulator = w.regulator
+      symbol = "X"; amount = 1.0; locker = w.ca
+  -- a fresh SupplyState at zero, or a config with a higher cap
+  submitMustFail relayer do
+    createCmd SupplyState with
+      issuer = w.issuer; riskControl = w.risk; regulator = w.regulator; symbol = "X"; totalSupply = 0.0
+  submitMustFail relayer do
+    exerciseCmd o.config IssuerConfig_SetCap with newCap = 1000000.0
+  -- shrinking the recorded supply directly to make room under the cap
+  credit <- submit w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 900.0; supplyCid = o.supply; configCid = o.config; instructionId = "0xm3"
+  submitMustFail relayer do
+    exerciseCmd credit.supplyCid SupplyState_Adjust with delta = negate 900.0; configCid = o.config
+  -- a forged settlement receipt (would let the watcher confirm a burn that never happened)
+  submitMustFail relayer do
+    createCmd SettlementReceipt with
+      issuer = w.issuer; riskControl = w.risk; regulator = w.regulator; instructionId = "0xfake"
+      intent = BurnOnly; symbol = "X"; amount = 1.0; fromParty = Some w.ca; toParty = None
+  -- the cap still holds: 900 issued, 200 more is refused
+  submitMustFail w.issuer do
+    exerciseCmd o.caAccount Account_Credit with
+      amount = 200.0; supplyCid = credit.supplyCid; configCid = o.config; instructionId = "0xm3b"

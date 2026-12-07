@@ -10,6 +10,16 @@
  *   KMS_KEY_ID_MX       - KMS key ID for MX entity signer (signs redeems/burns)
  *   KMS_KEY_ID_RELAYER  - KMS key ID for relayer signer (signs settle txs)
  *   INSTANCE_ID         - (optional) SSM-managed validator instance ID
+ *   ADMIN_PROPOSER      - Multisig (e.g. Safe) or HSM-held address that proposes admin
+ *                         changes through AdminTimelock. Required unless ALLOW_EOA_ADMIN=1.
+ *   ADMIN_CANCELLER     - (optional) risk/compliance address that may cancel a queued change
+ *                         (default: ADMIN_PROPOSER)
+ *   GUARDIAN_ADDRESS    - (optional) on-call address that may pause settlement and revoke
+ *                         a signer at once (default: ADMIN_PROPOSER)
+ *   TIMELOCK_DELAY      - (optional) seconds an admin change waits before it can run
+ *                         (default 86400, minimum 3600)
+ *   ALLOW_EOA_ADMIN=1   - local/dev only: leave the deployer EOA as admin (no timelock)
+ *   TOKEN_SUPPLY_CAP    - (optional) issuance ceiling in whole tokens (default 1000000000)
  *
  * Usage:
  *   DEPLOYER_KEY=0x... KMS_KEY_ID_CA=... KMS_KEY_ID_MX=... KMS_KEY_ID_RELAYER=... npx ts-node scripts/deploy-contracts-via-ssm.ts
@@ -161,6 +171,9 @@ async function main() {
   const consumerArtifact = JSON.parse(
     fs.readFileSync(path.join(contractsDir, "SettlementConsumer.sol/SettlementConsumer.json"), "utf8")
   );
+  const timelockArtifact = JSON.parse(
+    fs.readFileSync(path.join(contractsDir, "AdminTimelock.sol/AdminTimelock.json"), "utf8")
+  );
   const tokenArtifact = JSON.parse(
     fs.readFileSync(path.join(contractsDir, "Token.sol/Token.json"), "utf8")
   );
@@ -247,6 +260,36 @@ async function main() {
   const capData = iConsumer.encodeFunctionData("setAssetSupplyCap", [tokenAddr, supplyCapTokens * 10n ** 18n]);
   const signedCap = await signTx(capData, startNonce + 4, 500_000, consumerAddr);
 
+  // H-4: hand both admin roles to a timelock driven by a multisig / HSM proposer,
+  // and give pause + signer revocation (risk-reducing only) to a guardian.
+  const proposer = process.env.ADMIN_PROPOSER;
+  const allowEoaAdmin = process.env.ALLOW_EOA_ADMIN === "1";
+  if (!proposer && !allowEoaAdmin) {
+    throw new Error("ADMIN_PROPOSER (multisig or HSM-held address) is required; set ALLOW_EOA_ADMIN=1 only for local dev");
+  }
+  const handover: string[] = [];
+  let timelockAddr: string | undefined;
+  if (proposer) {
+    const canceller = process.env.ADMIN_CANCELLER || proposer;
+    const guardianAddr = process.env.GUARDIAN_ADDRESS || proposer;
+    const delay = BigInt(process.env.TIMELOCK_DELAY || "86400");
+    for (const [name, v] of [["ADMIN_PROPOSER", proposer], ["ADMIN_CANCELLER", canceller], ["GUARDIAN_ADDRESS", guardianAddr]]) {
+      if (!ethers.isAddress(v)) throw new Error(`${name} is not an address: ${v}`);
+    }
+    const iTimelock = new ethers.Interface(timelockArtifact.abi);
+    timelockAddr = ethers.getCreateAddress({ from: wallet.address, nonce: startNonce + 5 });
+    const timelockData =
+      timelockArtifact.bytecode.object + iTimelock.encodeDeploy([proposer, canceller, delay]).slice(2);
+    let n = startNonce + 5;
+    handover.push(await signTx(timelockData, n++, 3_000_000));
+    handover.push(await signTx(iRegistry.encodeFunctionData("setGuardian", [guardianAddr]), n++, 200_000, registryAddr));
+    handover.push(await signTx(iConsumer.encodeFunctionData("setGuardian", [guardianAddr]), n++, 200_000, consumerAddr));
+    handover.push(await signTx(iRegistry.encodeFunctionData("setAdmin", [timelockAddr]), n++, 200_000, registryAddr));
+    handover.push(await signTx(iConsumer.encodeFunctionData("setAdmin", [timelockAddr]), n++, 200_000, consumerAddr));
+    handover.push(await signTx(iTimelock.encodeFunctionData("acceptAdminOf", [registryAddr]), n++, 200_000, timelockAddr));
+    handover.push(await signTx(iTimelock.encodeFunctionData("acceptAdminOf", [consumerAddr]), n++, 200_000, timelockAddr));
+  }
+
   // Deploy sequentially
   console.log("\nDeploying KeyRegistry...");
   const txHash1 = await sendRawTx(instanceId, signedRegistry);
@@ -278,12 +321,25 @@ async function main() {
   if (receipt4.status !== "0x1") throw new Error(`setAssetSupplyCap reverted: ${txHash4}`);
   console.log("  OK");
 
+  if (timelockAddr) {
+    console.log(`Handing admin to AdminTimelock ${timelockAddr} (guardian, timelock, accept)...`);
+    for (const [idx, raw] of handover.entries()) {
+      const h = await sendRawTx(instanceId, raw);
+      const r = await waitForReceipt(instanceId, h);
+      if (r.status !== "0x1") throw new Error(`admin handover step ${idx + 1} reverted: ${h}`);
+    }
+    console.log("  OK: deployer EOA no longer holds admin rights");
+  } else {
+    console.warn("  WARNING: ALLOW_EOA_ADMIN=1 — the deployer EOA is still admin. Do not use this in production.");
+  }
+
   console.log("\n=== Deployment Complete ===");
   console.log(`KeyRegistry:        ${receipt1.contractAddress}`);
   console.log(`  CA Signer:        ${caSignerAddress}`);
   console.log(`  MX Signer:        ${mxSignerAddress}`);
   console.log(`SettlementConsumer: ${receipt2.contractAddress}`);
   console.log(`Token (tCAD):       ${receipt3.contractAddress}`);
+  if (timelockAddr) console.log(`AdminTimelock:      ${timelockAddr}`);
   console.log("\nNext step — deploy the application stack:");
   console.log(`  npx cdk deploy \\`);
   console.log(`    -c settlementContract=${receipt2.contractAddress} \\`);
