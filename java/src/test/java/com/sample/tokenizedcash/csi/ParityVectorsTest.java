@@ -56,11 +56,11 @@ class ParityVectorsTest {
   void idempotencyKeysMatch() {
     CsiFields p = params();
     assertThat(CsiCodec.idempotencyKey(p.asset(), p.amount(), p.fromParty(), p.toParty(), p.intent(), p.chainId(),
-        "ref-123")).isEqualTo(s(v, "/csi/idempotencyKeyRef123"));
+        "ref-123")).isEqualTo(s(v, "/csi/idemDigestRef123"));
     assertThat(CsiCodec.idempotencyKey(p.asset(), p.amount(), p.fromParty(), p.toParty(), p.intent(), p.chainId(),
-        "")).isEqualTo(s(v, "/csi/idempotencyKeyEmpty"));
-    assertThat(CsiCodec.clientIdempotencyKey("req-abc")).isEqualTo(s(v, "/csi/clientIdempotencyKey"));
-    assertThat(CsiCodec.referenceIdempotencyKey(0, "CORE-REF-1")).isEqualTo(s(v, "/csi/referenceIdempotencyKey"));
+        "")).isEqualTo(s(v, "/csi/idemDigestEmpty"));
+    assertThat(CsiCodec.clientIdempotencyKey("req-abc")).isEqualTo(s(v, "/csi/idemDigestClient"));
+    assertThat(CsiCodec.referenceIdempotencyKey(0, "CORE-REF-1")).isEqualTo(s(v, "/csi/idemDigestReference"));
   }
 
   @Test

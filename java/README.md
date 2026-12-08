@@ -101,7 +101,8 @@ mvn -B verify
 # demo: H2, simulated Besu and Canton, HTTP Basic users maker / fx / auditor
 mvn -B package -DskipTests
 java -jar target/tokenized-cash-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=demo
-curl -u maker:maker-demo-pw -H 'Idempotency-Key: demo-1' -H 'Content-Type: application/json' \
+DEMO_AUTH=maker:maker-demo-pw   # demo profile only
+curl --user "$DEMO_AUTH" -H 'Idempotency-Key: demo-1' -H 'Content-Type: application/json' \
   -d '{"chain":"BESU","asset":"0x00000000000000000000000000000000000000aa","amount":"5000000","toParty":"0x00000000000000000000000000000000000000ca"}' \
   localhost:8080/mint
 

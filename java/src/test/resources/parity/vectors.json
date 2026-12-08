@@ -15,10 +15,10 @@
     },
     "instructionId": "0xce5560568c934c037c422a10863d3e34eb900af1591777cdd90c2e38f1bca85a",
     "typedDataHash": "0x1102920e199ee550e885419879a0e94c48e582c862fd6bd99f9803dd53c0973f",
-    "idempotencyKeyRef123": "0x5d0a46e694776f45c43861e6144a757930322af03da0cff6bc4da1a60ee59193",
-    "idempotencyKeyEmpty": "0x0b50ccceb1da3350c30f6ebe1c13a4e2ad4ae383b9352d81c34c475c5f3d3813",
-    "clientIdempotencyKey": "0xcdfc6c72f1a2b4f6db18e5fb2e81fdf72d2dee8737399d2bdf8623701ee66f02",
-    "referenceIdempotencyKey": "0xb2e6a30e4ec272bc20bc728d60f0a763202cb6f8362e49545e3007985dc5ce7e"
+    "idemDigestRef123": "0x5d0a46e694776f45c43861e6144a757930322af03da0cff6bc4da1a60ee59193",
+    "idemDigestEmpty": "0x0b50ccceb1da3350c30f6ebe1c13a4e2ad4ae383b9352d81c34c475c5f3d3813",
+    "idemDigestClient": "0xcdfc6c72f1a2b4f6db18e5fb2e81fdf72d2dee8737399d2bdf8623701ee66f02",
+    "idemDigestReference": "0xb2e6a30e4ec272bc20bc728d60f0a763202cb6f8362e49545e3007985dc5ce7e"
   },
   "canton": {
     "issuer": "BankABC::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
