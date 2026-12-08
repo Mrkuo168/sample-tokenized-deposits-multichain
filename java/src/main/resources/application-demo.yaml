@@ -1,0 +1,29 @@
+# Local demo: H2 in memory, simulated ledgers, local keys, HTTP Basic users.
+# Run: java -jar target/*.jar --spring.profiles.active=demo
+spring:
+  datasource:
+    url: jdbc:h2:mem:tokenized_cash;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+
+platform:
+  besu:
+    ledger: simulated
+    mx-wallet: "0x00000000000000000000000000000000000000bb"
+  canton:
+    ledger: simulated
+    issuer-party: "BankABC::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ca-party: "AbcCA::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    mx-party: "AbcMX::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  signer:
+    allow-local-keys: true
+  fx:
+    fetch-enabled: false
+  security:
+    mode: demo
+    demo-users:
+      - "maker:maker-demo-pw:ISSUER|REDEEMER|VIEWER"
+      - "fx:fx-demo-pw:FX_ADMIN|VIEWER"
+      - "auditor:auditor-demo-pw:AUDITOR"
+    cors-allowed-origins:
+      - "http://localhost:5173"

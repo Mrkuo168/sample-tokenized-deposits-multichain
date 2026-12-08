@@ -1,0 +1,66 @@
+name: java-vue-ci
+
+on:
+  push:
+    branches: [main]
+    paths: ['java/**', 'vue/**', '.github/workflows/java-vue-ci.yml']
+  pull_request:
+    paths: ['java/**', 'vue/**', '.github/workflows/java-vue-ci.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  java:
+    name: java (JDK 21, Spring Boot 4.2, JUnit + Testcontainers PostgreSQL)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: java
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: build, test, SBOM
+        run: mvn -B -ntp verify
+      - name: CycloneDX SBOM present
+        run: test -s target/classes/META-INF/sbom/application.cdx.json
+
+  vue:
+    name: vue (typecheck, vitest, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vue
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vue/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: runtime dependencies, fail on high/critical
+        run: npm audit --omit=dev --audit-level=high
+
+  images:
+    name: images (buildx linux/amd64 + linux/arm64, no push)
+    runs-on: ubuntu-latest
+    needs: [java, vue]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: QEMU + buildx builder
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt:latest --install arm64
+          docker buildx create --name multiarch --driver docker-container --use
+          docker buildx inspect --bootstrap
+      - name: java image
+        run: docker buildx build --platform linux/amd64,linux/arm64 -t tokenized-cash-platform:ci java
+      - name: vue image
+        run: docker buildx build --platform linux/amd64,linux/arm64 -t tokenized-cash-console:ci vue

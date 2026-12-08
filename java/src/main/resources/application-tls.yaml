@@ -1,0 +1,29 @@
+# Serve HTTPS directly (when TLS is not terminated at the ingress / mesh).
+# Certificates come from PEM files mounted as Kubernetes secrets.
+server:
+  port: 8443
+  ssl:
+    enabled: true
+    bundle: server
+    enabled-protocols: TLSv1.3,TLSv1.2
+    ciphers:
+      - TLS_AES_256_GCM_SHA384
+      - TLS_AES_128_GCM_SHA256
+      - TLS_CHACHA20_POLY1305_SHA256
+      - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+      - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+      - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+      - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    # Require client certificates (mTLS) for system-to-system callers:
+    client-auth: ${TLS_CLIENT_AUTH:none}
+
+spring:
+  ssl:
+    bundle:
+      pem:
+        server:
+          keystore:
+            certificate: ${TLS_CERT_PATH:/etc/tls/tls.crt}
+            private-key: ${TLS_KEY_PATH:/etc/tls/tls.key}
+          truststore:
+            certificate: ${TLS_CA_PATH:/etc/tls/ca.crt}

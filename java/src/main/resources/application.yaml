@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: tokenized-cash-platform
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/tokenized_cash}
+    username: ${DATABASE_USER:tokenized_cash}
+    password: ${DATABASE_PASSWORD:}
+  flyway:
+    locations: classpath:db/migration/common,classpath:db/migration/{vendor}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OAUTH2_ISSUER_URI:}
+
+server:
+  port: 8080
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+platform:
+  default-chain: BESU
+  security:
+    mode: oauth2
+    roles-claim: roles
+  signer:
+    provider: local
+    allow-local-keys: false

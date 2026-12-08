@@ -1,0 +1,29 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:test-${random.uuid};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+
+platform:
+  besu:
+    ledger: simulated
+    mx-wallet: "0x00000000000000000000000000000000000000bb"
+  canton:
+    ledger: simulated
+    issuer-party: "BankABC::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ca-party: "AbcCA::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    mx-party: "AbcMX::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  signer:
+    allow-local-keys: true
+    ca-private-key: "0x0101010101010101010101010101010101010101010101010101010101010102"
+    mx-private-key: "0x0202020202020202020202020202020202020202020202020202020202020203"
+  workers:
+    enabled: false
+  fx:
+    fetch-enabled: false
+  security:
+    mode: demo
+    demo-users:
+      - "maker:pw:ISSUER|REDEEMER|VIEWER"
+      - "fx:pw:FX_ADMIN|VIEWER"
+      - "auditor:pw:AUDITOR"
