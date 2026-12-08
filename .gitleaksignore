@@ -1,0 +1,8 @@
+# False positives in commit 876f0a13f00a13ec31eed254204783518670898a (PR 6), fixed in the next commit:
+# keccak-256 test vectors for idempotency digests (not credentials) and the
+# documented demo-profile password in java/README.md.
+876f0a13f00a13ec31eed254204783518670898a:java/README.md:curl-auth-user:104
+876f0a13f00a13ec31eed254204783518670898a:java/src/test/resources/parity/vectors.json:generic-api-key:18
+876f0a13f00a13ec31eed254204783518670898a:java/src/test/resources/parity/vectors.json:generic-api-key:19
+876f0a13f00a13ec31eed254204783518670898a:java/src/test/resources/parity/vectors.json:generic-api-key:20
+876f0a13f00a13ec31eed254204783518670898a:java/src/test/resources/parity/vectors.json:generic-api-key:21
