@@ -371,7 +371,9 @@ npm run dev
 
 ## Limitations & Known Gaps
 
-This is a reference sample. The following are intentionally deferred and would be required before production:
+This is a reference sample. The following are intentionally deferred and would be required before production. For a bank procurement view (multi-cloud Terraform 1.5.7, containers on commercial Kubernetes, PostgreSQL, HSM/PQC, audit, API, scanning), see the requirement-by-requirement gap analysis in [docs/requirements/BANK-TECH-REQUIREMENTS.md](docs/requirements/BANK-TECH-REQUIREMENTS.md).
+
+Intentionally deferred items:
 
 - **Collateral cap check.** A collateral-lock record is created on mint and released on burn (FIFO, partial release supported), but there is no pre-mint balance/cap validation against an external core-banking system.
 - **API authentication.** Endpoints are protected by an API Gateway API key — a throttling/metering mechanism, not strong authentication — and the calling `entity` is asserted in the request body. Production needs a real authorizer (IAM / Cognito / Lambda authorizer) and per-entity authorization.
