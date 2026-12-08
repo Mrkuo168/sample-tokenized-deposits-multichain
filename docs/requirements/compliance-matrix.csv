@@ -1,0 +1,38 @@
+﻿id,category,requirement,current_state,status,todo
+REQ-01,部署環境,可部署於 Azure／GCP／AWS 任一，依銀行方式管理，**Terraform 1.5.7**,僅 AWS，IaC 為 CDK（`tokenized-cash/infra/stack.ts`、`besu-private-chain/lib`）,差距,"BL-01 Terraform 1.5.7 模組（`required_version = ""1.5.7""`，不用 1.6+ 語法）"
+REQ-02,部署環境,OS 支援 Windows Server 2025+ 或 **RHEL 9.0+**,Lambda 無 OS 選擇；Besu 節點為 EC2 Auto Scaling,部分,Besu／Canton 節點映像改 RHEL 9；應用改容器後節點 OS 依平台
+REQ-03,部署環境,DB 支援 Oracle 19c／MS SQL 2022+／**PostgreSQL 16+**,DynamoDB（PITR 已開）,差距,BL-02 資料層改 PostgreSQL 16+；Canton 亦用 PostgreSQL
+REQ-04,金鑰、HSM 與網路,冷錢包實體 HSM **FIPS 140-2 L3 以上**；說明 **PQC** 因應,簽章用 AWS KMS（金鑰不離開 KMS HSM）；管理權限已改 AdminTimelock + multisig/HSM 提案人（#4）；無實體 HSM、無 PQC 規劃,部分,BL-03 冷金鑰（發行／治理根金鑰）放實體 HSM，建議 FIPS 140-3 L3（140-2 證書已於 2026-09-21 移至 Historical）；簽章層抽象為 PKCS#11／KMS 介面以保留加密敏捷性；建立 CBOM
+REQ-05,金鑰、HSM 與網路,雲端內部服務間走 **Private Endpoint／Private Link**,已有 VPC Interface Endpoint（EventBridge 等）、Besu 經 PrivateLink；API Gateway 為一般端點,部分,BL-04 API 改 Private API／內部 LB；DynamoDB／KMS／Secrets Manager 全走 VPC Endpoint；Terraform 版本三雲對應
+REQ-06,金鑰、HSM 與網路,非 Private Link 連線需說明路徑、加密、控管,未記載,部分,文件化：專線／IPsec、mTLS、白名單
+REQ-08-1,金鑰、HSM 與網路,**熱錢包 HSM 可部署於雲端 VM**,Lambda 直接呼叫 KMS `Sign`,部分,簽章服務改為 VM／容器 + 雲端 HSM（CloudHSM／Azure Managed HSM／Cloud HSM）；Canton 原生支援 AWS／GCP KMS，Azure／實體 HSM 需 KMS Driver
+REQ-07,開發框架與容器化,若交付原始碼：Vue 3.4+、Java、Spring Boot 3.5.9+、JDK 21+、.NET 10 LTS、IIS 10+,後端 TypeScript（Lambda），前端 React + Vite，合約 Daml／Solidity,差距,BL-05（視是否交付原始碼）後端改 Java 21 + Spring Boot 4.1.x（3.5 OSS 支援已於 2026-06-30 結束），前端改 Vue 3.5；Daml 需銀行同意例外
+REQ-08-2,開發框架與容器化,應用層容器化，可跑雲端 VM 與**商用 K8s**，說明支援平台,Lambda，未容器化,差距,BL-06 容器化 + Helm／Kustomize；目標 EKS、ROSA、AKS、ARO、GKE、OpenShift、Rancher Prime
+REQ-08-3,開發框架與容器化,容器映像**跨平台可攜**,無映像,差距,BL-06 多架構（amd64／arm64）OCI 映像 + 簽章 + SBOM
+REQ-10,開發框架與容器化,提供**第三方元件與授權清單**,有 package-lock，無 SBOM,部分,BL-07 CI 產出 CycloneDX SBOM 與授權報表
+REQ-11,用戶端與 API,支援 Chrome、Edge 最新版,React Web UI（Chromium 相容）,符合,測試矩陣加入 Edge
+REQ-12,用戶端與 API,行動 App iOS 15+／Android 10+，裝置綁定、MFA,無,差距,範圍待確認；建議整合銀行既有 App（FIDO2、App Attest／Play Integrity）
+REQ-13-1,用戶端與 API,RESTful API,有（README「API Endpoints」）,符合,—
+REQ-13-2,用戶端與 API,完整認證與授權,僅 `x-api-key`，`entity` 由 body 宣告,差距,BL-08 OAuth 2.0 Client Credentials／mTLS + 依 entity 與角色授權
+REQ-13-3,用戶端與 API,完整 API 文件,README 表格,部分,BL-09 OpenAPI 3.1 規格
+REQ-13-4,用戶端與 API,交易查詢、通知回傳,查詢有（`/instructions`）；通知僅 SNS（FAILED）與 EventBridge,部分,BL-09 Webhook（HMAC 簽章、重送、冪等鍵）
+REQ-14-1,系統安全,伺服器／節點故障、網路斷線因應,Lambda／DynamoDB 受管 HA；已知缺口：SUBMITTED 未逾時轉 FAILED、重送可能誤標 FAILED,部分,BL-10 Watcher 逾時與重送冪等修正；多 AZ／DR 文件
+REQ-14-2,系統安全,TLS 1.2 以上,API Gateway 預設 TLS 1.2,符合,自訂網域時明確設定 `SecurityPolicy.TLS_1_2`
+REQ-14-3,系統安全,參數化查詢防 SQL Injection,DynamoDB 使用 Expression Attribute Values,符合,改 PostgreSQL 時一律參數化並加 SAST 規則
+REQ-14-4,系統安全,稽核軌跡：資料項目、留存、讀取；異動須含日期、時間、人員、**變更前、變更後**,指令有 audit trail（`/instructions/{id}`）,部分,BL-11 新增 actor、before／after、雜湊鏈、保留鎖封存、匯出
+REQ-14-5,系統安全,使用者權限控管與設定,無使用者角色,差距,BL-08 角色（經辦／覆核／稽核／管理）、職能分離
+REQ-14-6,系統安全,異常操作監控、即時防護、警示、事件處理,FAILED 時 SNS 通知,部分,BL-12 頻率／重複／額度異常規則、Kill Switch、事件處理 Runbook
+REQ-14-7,系統安全,資料加解密機制,KMS 簽章、DynamoDB 靜態加密、Secrets Manager,符合,文件化；個資欄位信封加密
+REQ-14-8,系統安全,備份與回復、所需資源,DynamoDB PITR,部分,文件化 RPO／RTO、Canton／Besu 節點備份、回復演練
+REQ-14-9,系統安全,輸入欄位檢核防惡意輸入,金額解析有測試（`parseAmount.test.ts`）,部分,所有端點 Schema 驗證、WAF
+REQ-14-10,系統安全,無法交付原始碼時，上線前附 Checkmarx／Fortify 或第三方檢測報告,CI：gitleaks、npm audit、semgrep（report only）、checkov、Slither,部分,BL-13 semgrep／checkov 改為中風險以上即失敗；上線前取得 Checkmarx／第三方報告
+REQ-15-1,維運,批次排程、監控、異常處理,FX 自動抓價、對帳概念,部分,BL-14 日終對帳（鏈上發行量 vs 擔保帳戶）、排程與失敗告警
+REQ-15-2,維運,備存與歷史資料管理（House Keeping）,DynamoDB TTL 屬性,部分,封存策略與保留期（稽核預設 10 年）、Canton Pruning
+REQ-15-3,維運,版本控管與建構管理工具,Git + GitHub Actions,符合,—
+REQ-15-4,維運,文件、問題追蹤、專案、品質管理工具,GitHub Issues／PR,符合,依銀行工具調整
+REQ-16-1,開發規範與檢測,符合銀行開發規範並通過 CodeReview,—,承諾,取得規範後對照
+REQ-16-2,開發規範與檢測,更版前 Checkmarx、CodeScan 無中風險以上；低風險需評估,見 REQ-14-10,承諾,BL-13
+REQ-16-3,開發規範與檢測,執行壓力測試,無,差距,BL-15 k6／JMeter 腳本與報告
+REQ-16-4,開發規範與檢測,IQ Server 風險指數 < 4,npm audit（runtime high/critical 失敗）,承諾,以銀行 IQ Server 掃描並修正
+REQ-17-1,監控,自有伺服器監控機制或儀表板,CloudWatch Logs／Metrics（預設）,部分,BL-12 儀表板（指令狀態、鏈同步、KMS 錯誤、延遲）
+REQ-17-2,監控,Log 可串接銀行應用日誌平台與資安日誌平台,CloudWatch Logs,部分,結構化 JSON 日誌 + 訂閱轉送（Syslog／HEC／CEF）
